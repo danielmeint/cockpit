@@ -1,108 +1,73 @@
-"""Session discovery and parsing."""
+"""Session discovery across every enabled provider.
+
+Commands talk to this module, never to a provider directly, so adding a backend does
+not require touching the command layer.
+"""
 
 from __future__ import annotations
 
-import glob
-import json
-import os
-from pathlib import Path
+from collections.abc import Iterator
 
-from cockpit.models import Session
-
-STATE_DIR = Path(os.path.expanduser("~/.copilot/session-state"))
+from cockpit.config import get_config
+from cockpit.models import Session, Turn
+from cockpit.providers import Provider, ProviderError, build, provider_class
 
 
-def parse_workspace(path: Path) -> dict[str, str]:
-    fields: dict[str, str] = {}
-    try:
-        with open(path) as f:
-            for line in f:
-                line = line.rstrip()
-                if ": " in line:
-                    key, val = line.split(": ", 1)
-                    fields[key] = val
-    except OSError:
-        pass
-    return fields
+class SessionNotFoundError(ProviderError):
+    pass
 
 
-def count_turns(session_dir: Path) -> int:
-    events_path = session_dir / "events.jsonl"
-    if not events_path.exists():
-        return 0
-    count = 0
-    try:
-        with open(events_path) as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    evt = json.loads(line)
-                    if evt.get("type") == "user.message":
-                        count += 1
-                except json.JSONDecodeError:
-                    continue
-    except OSError:
-        pass
-    return count
+class AmbiguousSessionError(ProviderError):
+    def __init__(self, session_id: str, providers: list[str]) -> None:
+        names = ", ".join(f"{p}:{session_id}" for p in providers)
+        super().__init__(f"Session id '{session_id}' exists in multiple providers: {names}")
+        self.session_id = session_id
+        self.providers = providers
 
 
-def get_last_user_message(session_dir: Path, max_length: int = 500) -> str:
-    events_path = session_dir / "events.jsonl"
-    if not events_path.exists():
-        return ""
-    last_msg = ""
-    try:
-        with open(events_path) as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    evt = json.loads(line)
-                    if evt.get("type") == "user.message":
-                        last_msg = evt.get("data", {}).get("content", "")
-                except json.JSONDecodeError:
-                    continue
-    except OSError:
-        pass
-    if len(last_msg) > max_length:
-        last_msg = last_msg[:max_length] + "…"
-    return last_msg
+def enabled_providers(names: list[str] | None = None) -> list[Provider]:
+    """Providers that are configured, registered, and present on this machine.
 
-
-def dir_size(path: Path) -> int:
-    total = 0
-    try:
-        for entry in path.rglob("*"):
-            if entry.is_file():
-                total += entry.stat().st_size
-    except OSError:
-        pass
-    return total
-
-
-def find_active_sessions() -> dict[str, int]:
-    active: dict[str, int] = {}
-    for lock in glob.glob(str(STATE_DIR / "*/inuse.*.lock")):
-        fname = os.path.basename(lock)
-        parts = fname.split(".")
-        if len(parts) < 3:
+    An explicit ``names`` list is treated as a user request: unknown names raise
+    rather than silently yielding an empty result.
+    """
+    config = get_config()
+    explicit = names is not None
+    providers = []
+    for name in names if explicit else config.order():
+        settings = config.settings_for(name)
+        if not settings.enabled and not explicit:
             continue
         try:
-            pid = int(parts[1])
-        except ValueError:
+            provider = build(name, settings)
+        except ProviderError:
+            if explicit:
+                raise
             continue
-        sid = os.path.basename(os.path.dirname(lock))
-        try:
-            os.kill(pid, 0)
-            active[sid] = pid
-        except ProcessLookupError:
-            pass
-        except PermissionError:
-            active[sid] = pid
-    return active
+        if provider.available:
+            providers.append(provider)
+    return providers
+
+
+def split_id(session_id: str) -> tuple[str | None, str]:
+    """Split a ``provider:id`` address; a bare id yields ``(None, id)``."""
+    name, sep, rest = session_id.partition(":")
+    if sep and provider_class(name) is not None:
+        return name, rest
+    return None, session_id
+
+
+def resolve(session_id: str) -> tuple[Provider, Session]:
+    """Find a session by bare id or ``provider:id`` address."""
+    name, sid = split_id(session_id)
+    candidates = enabled_providers([name] if name else None)
+
+    matches = [(p, s) for p in candidates if (s := p.get(sid)) is not None]
+    if not matches:
+        raise SessionNotFoundError(f"Session not found: {session_id}")
+    if len(matches) > 1:
+        raise AmbiguousSessionError(sid, [p.name for p, _ in matches])
+    return matches[0]
 
 
 def collect_sessions(
@@ -110,84 +75,39 @@ def collect_sessions(
     limit: int = 50,
     include_empty: bool = False,
     compute_disk: bool = False,
+    providers: list[str] | None = None,
 ) -> list[Session]:
-    if not STATE_DIR.is_dir():
-        return []
-
-    active = find_active_sessions()
     sessions: list[Session] = []
+    for provider in enabled_providers(providers):
+        sessions.extend(provider.discover(include_empty=include_empty, compute_disk=compute_disk))
 
-    for ws_path in STATE_DIR.glob("*/workspace.yaml"):
-        session_dir = ws_path.parent
-        fields = parse_workspace(ws_path)
-        sid = fields.get("id", session_dir.name)
-        turns = count_turns(session_dir)
-
-        if not include_empty and turns == 0:
-            continue
-
-        sessions.append(
-            Session(
-                id=sid,
-                cwd=fields.get("cwd", ""),
-                summary=fields.get("summary", ""),
-                name=fields.get("name", ""),
-                updated_at=fields.get("updated_at", fields.get("created_at", "")),
-                created_at=fields.get("created_at", ""),
-                branch_of=fields.get("branch_of", ""),
-                branch_note=fields.get("branch_note", ""),
-                repository=fields.get("repository", ""),
-                branch=fields.get("branch", ""),
-                active=sid in active,
-                pid=active.get(sid),
-                turn_count=turns,
-                disk_bytes=dir_size(session_dir) if compute_disk else 0,
-            )
-        )
-
-    # Active first, then by recency
-    sessions.sort(key=lambda s: (s.active, s.updated_at), reverse=True)
-
-    if limit > 0:
-        sessions = sessions[:limit]
-    return sessions
+    # Active first, then most recently touched.
+    sessions.sort(key=lambda s: (s.active, s.updated_at or s.created_at), reverse=True)
+    return sessions[:limit] if limit > 0 else sessions
 
 
 def get_session(session_id: str) -> Session | None:
-    session_dir = STATE_DIR / session_id
-    ws_path = session_dir / "workspace.yaml"
-    if not ws_path.exists():
+    try:
+        return resolve(session_id)[1]
+    except SessionNotFoundError:
         return None
 
-    active = find_active_sessions()
-    fields = parse_workspace(ws_path)
-    sid = fields.get("id", session_dir.name)
 
-    return Session(
-        id=sid,
-        cwd=fields.get("cwd", ""),
-        summary=fields.get("summary", ""),
-        name=fields.get("name", ""),
-        updated_at=fields.get("updated_at", fields.get("created_at", "")),
-        created_at=fields.get("created_at", ""),
-        branch_of=fields.get("branch_of", ""),
-        branch_note=fields.get("branch_note", ""),
-        repository=fields.get("repository", ""),
-        branch=fields.get("branch", ""),
-        active=sid in active,
-        pid=active.get(sid),
-        turn_count=count_turns(session_dir),
-        disk_bytes=dir_size(session_dir),
-    )
+def provider_for(session: Session) -> Provider:
+    for provider in enabled_providers([session.provider] if session.provider else None):
+        if provider.name == session.provider:
+            return provider
+    raise ProviderError(f"No provider available for '{session.provider}'.")
+
+
+def session_turns(session: Session) -> Iterator[Turn]:
+    return provider_for(session).turns(session.id)
 
 
 def delete_session(session_id: str) -> int:
-    """Delete a session directory. Returns freed bytes."""
-    import shutil
+    provider, session = resolve(session_id)
+    return provider.delete(session.id)
 
-    session_dir = STATE_DIR / session_id
-    if not session_dir.is_dir():
-        return 0
-    size = dir_size(session_dir)
-    shutil.rmtree(session_dir)
-    return size
+
+def multiple_providers_active() -> bool:
+    return len(enabled_providers()) > 1

@@ -5,27 +5,43 @@ import click
 from cockpit.commands.fork import fork_cmd
 from cockpit.commands.info import info_cmd
 from cockpit.commands.list import list_cmd
-from cockpit.commands.picker import fzf_reload_cmd, picker_cmd
+from cockpit.commands.picker import delete_cmd, fzf_reload_cmd, picker_cmd
+from cockpit.commands.providers import providers_cmd
 from cockpit.commands.prune import prune_cmd
 from cockpit.commands.search import search_cmd
 from cockpit.commands.stats import stats_cmd
 from cockpit.preview import preview_cmd
+from cockpit.providers import ProviderError
 
 
-@click.group(invoke_without_command=True)
+class CockpitGroup(click.Group):
+    """Renders provider failures as clean CLI errors instead of tracebacks."""
+
+    def invoke(self, ctx: click.Context):
+        try:
+            return super().invoke(ctx)
+        except ProviderError as e:
+            raise click.ClickException(str(e)) from e
+
+
+@click.group(cls=CockpitGroup, invoke_without_command=True)
 @click.pass_context
 def cli(ctx: click.Context):
-    """Manage, search, and clean up GitHub Copilot CLI sessions."""
+    """Manage, search, and clean up local coding-agent sessions."""
     if ctx.invoked_subcommand is None:
         ctx.invoke(picker_cmd)
 
 
 cli.add_command(list_cmd, "list")
 cli.add_command(picker_cmd, "resume")
-cli.add_command(fzf_reload_cmd, "_fzf-reload")
-cli.add_command(preview_cmd, "_preview")
 cli.add_command(fork_cmd, "fork")
 cli.add_command(info_cmd, "info")
 cli.add_command(prune_cmd, "prune")
+cli.add_command(providers_cmd, "providers")
 cli.add_command(search_cmd, "search")
 cli.add_command(stats_cmd, "stats")
+
+# Internal commands used by fzf bindings.
+cli.add_command(fzf_reload_cmd, "_fzf-reload")
+cli.add_command(preview_cmd, "_preview")
+cli.add_command(delete_cmd, "_delete")

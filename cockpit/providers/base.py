@@ -1,0 +1,144 @@
+"""The contract every agent backend implements.
+
+Adding a new agent (codex, pi, gemini, aider, ...) means writing one module here that
+subclasses :class:`Provider` and registers itself. Nothing outside ``cockpit/providers/``
+should need to change.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from enum import StrEnum
+from pathlib import Path
+from typing import ClassVar
+
+from cockpit.models import Session, Turn
+
+
+class Capability(StrEnum):
+    """Verbs a provider may or may not be able to perform."""
+
+    RESUME = "resume"
+    DELETE = "delete"
+    FORK = "fork"
+
+
+class ProviderError(Exception):
+    """Raised when a provider cannot complete an operation."""
+
+
+class NotSupportedError(ProviderError):
+    """Raised when a verb is not available for this backend."""
+
+
+@dataclass
+class ProviderSettings:
+    """Per-provider user configuration."""
+
+    enabled: bool = True
+    state_dir: Path | None = None
+    resume_args: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ForkResult:
+    new_id: str
+    source_id: str
+    kept_turns: int | None = None
+    total_turns: int | None = None
+
+    @property
+    def truncated(self) -> bool:
+        return (
+            self.kept_turns is not None
+            and self.total_turns is not None
+            and self.kept_turns < self.total_turns
+        )
+
+
+class Provider(ABC):
+    """A local coding-agent session store."""
+
+    #: stable identifier, used in config and in ``provider:id`` addresses
+    name: ClassVar[str]
+    #: short badge shown in listings when more than one provider is active
+    label: ClassVar[str]
+    #: executable used to resume a session
+    binary: ClassVar[str]
+    #: where this agent keeps its sessions, before user override
+    default_state_dir: ClassVar[str]
+    capabilities: ClassVar[frozenset[Capability]] = frozenset()
+
+    def __init__(self, settings: ProviderSettings | None = None) -> None:
+        self.settings = settings or ProviderSettings()
+        raw = self.settings.state_dir or Path(self.default_state_dir)
+        self.state_dir = Path(raw).expanduser()
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"<{type(self).__name__} state_dir={self.state_dir}>"
+
+    # -- capability ------------------------------------------------------
+
+    def supports(self, capability: Capability) -> bool:
+        return capability in self.capabilities
+
+    def require(self, capability: Capability) -> None:
+        if not self.supports(capability):
+            raise NotSupportedError(f"{self.name} sessions do not support '{capability.value}'.")
+
+    @property
+    def available(self) -> bool:
+        """True when this agent actually has a session store on this machine."""
+        return self.state_dir.is_dir()
+
+    # -- discovery -------------------------------------------------------
+
+    @abstractmethod
+    def discover(self, *, include_empty: bool = False, compute_disk: bool = False) -> Iterator[Session]:
+        """Yield every session in this store."""
+
+    @abstractmethod
+    def get(self, session_id: str) -> Session | None:
+        """Return one session, or None when this store doesn't have it."""
+
+    # -- content ---------------------------------------------------------
+
+    @abstractmethod
+    def turns(self, session_id: str) -> Iterator[Turn]:
+        """Yield the transcript as normalised :class:`Turn` objects.
+
+        Implementations must classify records honestly: tool output is
+        ``KIND_TOOL``, harness-injected text is ``KIND_META``, and only text a
+        human or the agent actually said is ``KIND_MESSAGE``.
+        """
+
+    def count_prompts(self, session_id: str) -> int:
+        """Number of turns a human actually typed.
+
+        Deliberately derived from :meth:`turns` rather than reimplemented, so a
+        provider cannot have two disagreeing definitions of what a turn is.
+        """
+        return sum(1 for turn in self.turns(session_id) if turn.is_prompt)
+
+    # -- actions ---------------------------------------------------------
+
+    @abstractmethod
+    def resume_argv(self, session: Session) -> list[str]:
+        """argv to exec in order to resume ``session``."""
+
+    def resume_command(self, session: Session) -> str:
+        """Copy-pasteable shell command that resumes ``session``."""
+        import shlex
+
+        argv = shlex.join(self.resume_argv(session))
+        cwd = session.cwd or "."
+        return f"cd {shlex.quote(cwd)} && {argv}"
+
+    @abstractmethod
+    def delete(self, session_id: str) -> int:
+        """Remove a session. Returns bytes freed."""
+
+    def fork(self, session_id: str, keep_turns: int | None = None) -> ForkResult:
+        raise NotSupportedError(f"{self.name} sessions cannot be forked.")
