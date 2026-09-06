@@ -8,7 +8,13 @@ import click
 
 from cockpit.format import format_date, format_turns
 from cockpit.models import KIND_META, KIND_THINKING, KIND_TOOL, Session, Turn
-from cockpit.store import collect_sessions, multiple_providers_active, provider_for
+from cockpit.prefilter import safe_probe
+from cockpit.store import (
+    collect_sessions,
+    enabled_providers,
+    multiple_providers_active,
+    provider_for,
+)
 
 _KIND_MARKERS = {KIND_META: "~", KIND_TOOL: "^", KIND_THINKING: "?"}
 
@@ -52,6 +58,30 @@ def search_session(
     return hits
 
 
+def _candidates(
+    query: str,
+    *,
+    regex: bool,
+    ignore_case: bool,
+    include_tools: bool,
+    providers: tuple[str, ...],
+) -> dict[str, set[str] | None] | None:
+    """Ask ripgrep which sessions could possibly match, before anything is parsed.
+
+    Returns None to mean "no narrowing" — the query is not safe to match against raw
+    JSON, or ripgrep is unavailable. Any provider that cannot answer maps to None and
+    is walked in full: a slow correct search beats a fast one that quietly loses
+    results.
+    """
+    probe = safe_probe(query, regex=regex, synthesized_kinds=include_tools)
+    if probe is None:
+        return None
+    return {
+        provider.name: provider.candidate_ids(probe, ignore_case=ignore_case)
+        for provider in enabled_providers(list(providers) or None)
+    }
+
+
 @click.command()
 @click.argument("query")
 @click.option("-n", "--limit", default=0, help="Max sessions to search (0 = all).")
@@ -75,6 +105,11 @@ def search_session(
 @click.option("--include-tools", is_flag=True, help="Also search tool calls and their output.")
 @click.option("--include-thinking", is_flag=True, help="Also search extended reasoning blocks.")
 @click.option("-C", "--context", default=60, help="Characters of context around each match.")
+@click.option(
+    "--no-prefilter",
+    is_flag=True,
+    help="Skip the ripgrep candidate pass and parse every session.",
+)
 def search_cmd(
     query: str,
     limit: int,
@@ -89,6 +124,7 @@ def search_cmd(
     include_tools: bool,
     include_thinking: bool,
     context: int,
+    no_prefilter: bool,
 ):
     """Search across all session conversations."""
     flags = re.IGNORECASE if ignore_case else 0
@@ -97,8 +133,21 @@ def search_cmd(
     except re.error as e:
         raise click.BadParameter(f"Invalid search pattern: {e}") from e
 
+    candidates = None
+    if not no_prefilter:
+        candidates = _candidates(
+            query,
+            regex=regex,
+            ignore_case=ignore_case,
+            include_tools=include_tools,
+            providers=providers,
+        )
+
     sessions = collect_sessions(
-        limit=limit, include_empty=False, providers=list(providers) or None
+        limit=limit,
+        include_empty=False,
+        providers=list(providers) or None,
+        candidates=candidates,
     )
     if repo:
         sessions = [s for s in sessions if repo.lower() in (s.repository or "").lower()]

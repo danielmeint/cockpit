@@ -242,15 +242,29 @@ class ClaudeProvider(Provider):
             disk_bytes=self._session_bytes(sid, path) if compute_disk else 0,
         )
 
-    def discover(self, *, include_empty: bool = False, compute_disk: bool = False) -> Iterator[Session]:
+    def discover(
+        self,
+        *,
+        include_empty: bool = False,
+        compute_disk: bool = False,
+        only_ids: set[str] | None = None,
+    ) -> Iterator[Session]:
         if not self.projects_dir.is_dir():
             return
         active = self.active_sessions()
         for path in self.projects_dir.glob("*/*.jsonl"):
+            if only_ids is not None and path.stem not in only_ids:
+                continue
             session = self._build(path, active, compute_disk=compute_disk)
             if not include_empty and session.is_empty:
                 continue
             yield session
+
+    def transcript_files(self) -> Iterator[tuple[str, Path]]:
+        if not self.projects_dir.is_dir():
+            return
+        for path in self.projects_dir.glob("*/*.jsonl"):
+            yield path.stem, path
 
     def get(self, session_id: str) -> Session | None:
         path = self.transcript_path(session_id)

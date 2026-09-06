@@ -11,6 +11,7 @@ commands. Other agents slot in behind the same interface
 
 - Python ≥ 3.11
 - [fzf](https://github.com/junegunn/fzf) (for the interactive picker)
+- [ripgrep](https://github.com/BurntSushi/ripgrep) (optional; speeds up `search`)
 
 ## Install
 
@@ -69,6 +70,14 @@ often than they help, so each is opt-in:
 
 For one Copilot query this is the difference between 24 sessions of real conversation
 and 52 where most matches sit inside skill instructions.
+
+When ripgrep is installed, search uses it to narrow candidates before parsing anything
+— roughly 4× faster for a rare term and 13× for one that appears nowhere. It is only
+used when the query is guaranteed to appear byte-for-byte in the stored JSON, because
+text there is escaped (`…` is written `\u2026`, quotes and backslashes are escaped).
+Anything else — a regex, non-ASCII, quotes, backslashes, `--include-tools` — silently
+falls back to a full scan, so results never depend on whether ripgrep is present.
+`--no-prefilter` forces the full scan.
 
 ## Picker keybindings
 

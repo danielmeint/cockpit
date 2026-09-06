@@ -96,8 +96,19 @@ class Provider(ABC):
     # -- discovery -------------------------------------------------------
 
     @abstractmethod
-    def discover(self, *, include_empty: bool = False, compute_disk: bool = False) -> Iterator[Session]:
-        """Yield every session in this store."""
+    def discover(
+        self,
+        *,
+        include_empty: bool = False,
+        compute_disk: bool = False,
+        only_ids: set[str] | None = None,
+    ) -> Iterator[Session]:
+        """Yield sessions in this store.
+
+        ``only_ids`` restricts the walk to those ids and must be checked *before* any
+        expensive per-session work, so a caller that already knows which sessions can
+        possibly match does not pay to read the rest.
+        """
 
     @abstractmethod
     def get(self, session_id: str) -> Session | None:
@@ -113,6 +124,21 @@ class Provider(ABC):
         ``KIND_TOOL``, harness-injected text is ``KIND_META``, and only text a
         human or the agent actually said is ``KIND_MESSAGE``.
         """
+
+    def transcript_files(self) -> Iterator[tuple[str, Path]]:
+        """Yield ``(session_id, transcript path)`` for every session in this store.
+
+        Used by the search prefilter to narrow candidates before parsing. A provider
+        whose content is not in plain files can leave this empty; search then scans
+        every session, which is always correct, just slower.
+        """
+        return iter(())
+
+    def candidate_ids(self, probe: str, *, ignore_case: bool = False) -> set[str] | None:
+        """Session ids whose raw transcript contains ``probe``; None if unavailable."""
+        from cockpit.prefilter import rg_candidates
+
+        return rg_candidates(self.transcript_files(), probe, ignore_case=ignore_case)
 
     def count_prompts(self, session_id: str) -> int:
         """Number of turns a human actually typed.

@@ -165,15 +165,29 @@ class CopilotProvider(Provider):
             disk_bytes=_dir_size(session_dir) if compute_disk else 0,
         )
 
-    def discover(self, *, include_empty: bool = False, compute_disk: bool = False) -> Iterator[Session]:
+    def discover(
+        self,
+        *,
+        include_empty: bool = False,
+        compute_disk: bool = False,
+        only_ids: set[str] | None = None,
+    ) -> Iterator[Session]:
         if not self.state_dir.is_dir():
             return
         active = self.active_sessions()
         for ws_path in self.state_dir.glob("*/workspace.yaml"):
+            if only_ids is not None and ws_path.parent.name not in only_ids:
+                continue
             session = self._build(ws_path, active, compute_disk=compute_disk)
             if not include_empty and session.is_empty:
                 continue
             yield session
+
+    def transcript_files(self) -> Iterator[tuple[str, Path]]:
+        if not self.state_dir.is_dir():
+            return
+        for path in self.state_dir.glob("*/events.jsonl"):
+            yield path.parent.name, path
 
     def get(self, session_id: str) -> Session | None:
         ws_path = self.session_dir(session_id) / "workspace.yaml"

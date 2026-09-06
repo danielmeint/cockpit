@@ -309,8 +309,23 @@ badge — an unlabelled cross-agent result list is confusing.
    `history.jsonl` is left alone since it is shared global state that already carries
    dangling references). Fork remains **not offered**: Claude Code has no branch
    concept and no sidecar to record `branch_of`.
-5. **Optional `rg` prefilter**, once there's enough history to feel the scan. Still not
-   needed: 185 sessions list in 0.62 s and a full cross-agent search runs in 1.2 s.
+5. **✅ Done — optional `rg` prefilter.** Landed with a stricter gate than option D
+   above envisaged. Profiling first showed where the time actually went: of a 1.2 s
+   search, 0.58 s was *discovery* (metadata + turn counts for all 185 sessions) and
+   0.52 s content scanning, with ripgrep itself only 0.04 s. So the candidate set is
+   applied **before** discovery via `discover(only_ids=...)`, not as a post-filter —
+   otherwise the win is ~1.1×. Measured: 12.7× for an absent term, 4.2× for a rare
+   one, 1.1× for a term in half the corpus.
+
+   The risk analysis inverted along the way. Option D worried about false *positives*,
+   which are harmless — candidates are still parsed and filtered properly. The real
+   hazard is a false **negative**: ripgrep matches raw JSON, where `…` is stored as
+   `\u2026` (37 local files contain such escapes), so a naive probe would silently
+   drop sessions that do contain the query. `safe_probe()` therefore only permits
+   printable-ASCII literals without `"` or `\`, and refuses regexes (a pattern would
+   anchor to a JSON record, not a message) and `--include-tools` (tool_use turn text
+   is synthesized by cockpit, not read verbatim). Everything else falls back to the
+   full scan. A differential suite asserts identical results either way.
 
 ### One thing I'd push back on
 

@@ -76,10 +76,21 @@ def collect_sessions(
     include_empty: bool = False,
     compute_disk: bool = False,
     providers: list[str] | None = None,
+    candidates: dict[str, set[str] | None] | None = None,
 ) -> list[Session]:
+    """Sessions from every enabled provider, newest first, active first.
+
+    ``candidates`` optionally maps a provider name to the only ids worth reading; a
+    provider missing from the mapping (or mapped to None) is walked in full.
+    """
     sessions: list[Session] = []
     for provider in enabled_providers(providers):
-        sessions.extend(provider.discover(include_empty=include_empty, compute_disk=compute_disk))
+        only = candidates.get(provider.name) if candidates else None
+        sessions.extend(
+            provider.discover(
+                include_empty=include_empty, compute_disk=compute_disk, only_ids=only
+            )
+        )
 
     # Active first, then most recently touched.
     sessions.sort(key=lambda s: (s.active, s.updated_at or s.created_at), reverse=True)
