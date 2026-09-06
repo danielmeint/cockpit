@@ -4,29 +4,25 @@ from __future__ import annotations
 
 import click
 
-from cockpit.store import STATE_DIR, get_last_user_message, get_session
-
-
-def _format_size(b: int) -> str:
-    if b < 1024:
-        return f"{b}B"
-    if b < 1024 * 1024:
-        return f"{b / 1024:.0f}K"
-    return f"{b / (1024 * 1024):.1f}M"
+from cockpit.format import format_size
+from cockpit.providers import Capability
+from cockpit.store import provider_for, resolve
 
 
 @click.command()
 @click.argument("session_id")
 def info_cmd(session_id: str):
     """Show detailed information about a session."""
-    session = get_session(session_id)
-    if not session:
-        click.echo(f"Session not found: {session_id}", err=True)
-        raise SystemExit(1)
+    provider, session = resolve(session_id)
 
-    dot = "● ACTIVE" if session.active else "  inactive"
+    state = "● ACTIVE" if session.active else "  inactive"
+    if session.status:
+        state += f" ({session.status})"
+    if session.pid:
+        state += f" (pid {session.pid})"
     click.echo(f"Session:    {session.id}")
-    click.echo(f"Status:     {dot}" + (f" (pid {session.pid})" if session.pid else ""))
+    click.echo(f"Provider:   {provider.label}")
+    click.echo(f"Status:     {state}")
     click.echo(f"Summary:    {session.display_name}")
     click.echo(f"Directory:  {session.display_cwd}")
     if session.repository:
@@ -34,7 +30,7 @@ def info_cmd(session_id: str):
     if session.branch:
         click.echo(f"Branch:     {session.branch}")
     click.echo(f"Turns:      {session.turn_count}")
-    click.echo(f"Size:       {_format_size(session.disk_bytes)}")
+    click.echo(f"Size:       {format_size(session.disk_bytes)}")
     click.echo(f"Created:    {session.created_at}")
     click.echo(f"Updated:    {session.updated_at}")
     if session.is_branch:
@@ -42,7 +38,11 @@ def info_cmd(session_id: str):
         if session.branch_note:
             click.echo(f"Note:       {session.branch_note}")
 
-    last = get_last_user_message(STATE_DIR / session.id)
-    if last:
+    if provider.supports(Capability.RESUME):
+        click.echo(f"\nResume:     {provider.resume_command(session)}")
+
+    prompts = [t for t in provider_for(session).turns(session.id) if t.is_prompt]
+    if prompts:
         click.echo("\n─── last message ───")
-        click.echo(last)
+        text = prompts[-1].text
+        click.echo(text[:500] + "…" if len(text) > 500 else text)

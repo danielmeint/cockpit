@@ -6,62 +6,53 @@ from collections import Counter
 
 import click
 
-from cockpit.store import collect_sessions
-
-
-def _format_size(b: int) -> str:
-    if b < 1024:
-        return f"{b}B"
-    if b < 1024 * 1024:
-        return f"{b / 1024:.0f}K"
-    if b < 1024 * 1024 * 1024:
-        return f"{b / (1024 * 1024):.1f}M"
-    return f"{b / (1024 * 1024 * 1024):.1f}G"
+from cockpit.format import format_size
+from cockpit.store import collect_sessions, multiple_providers_active
 
 
 @click.command()
-def stats_cmd():
+@click.option("-p", "--provider", "providers", multiple=True, help="Limit to these providers.")
+def stats_cmd(providers: tuple[str, ...]):
     """Show aggregate session statistics."""
-    sessions = collect_sessions(limit=0, include_empty=True, compute_disk=True)
-
+    sessions = collect_sessions(
+        limit=0, include_empty=True, compute_disk=True, providers=list(providers) or None
+    )
     if not sessions:
         click.echo("No sessions found.")
         return
 
-    total = len(sessions)
-    empty = sum(1 for s in sessions if s.is_empty)
-    active = sum(1 for s in sessions if s.active)
-    branches = sum(1 for s in sessions if s.is_branch)
-    total_turns = sum(s.turn_count for s in sessions)
-    total_bytes = sum(s.disk_bytes for s in sessions)
-    empty_bytes = sum(s.disk_bytes for s in sessions if s.is_empty)
-
     click.echo("═══ Cockpit Stats ═══")
     click.echo("")
-    click.echo(f"Sessions:     {total}")
-    click.echo(f"  Active:     {active}")
-    click.echo(f"  Empty:      {empty} ({_format_size(empty_bytes)})")
-    click.echo(f"  Branches:   {branches}")
-    click.echo(f"Total turns:  {total_turns}")
-    click.echo(f"Disk usage:   {_format_size(total_bytes)}")
+    click.echo(f"Sessions:     {len(sessions)}")
+    click.echo(f"  Active:     {sum(1 for s in sessions if s.active)}")
+    empty = [s for s in sessions if s.is_empty]
+    click.echo(f"  Empty:      {len(empty)} ({format_size(sum(s.disk_bytes for s in empty))})")
+    click.echo(f"  Branches:   {sum(1 for s in sessions if s.is_branch)}")
+    click.echo(f"Total turns:  {sum(s.turn_count for s in sessions)}")
+    click.echo(f"Disk usage:   {format_size(sum(s.disk_bytes for s in sessions))}")
     click.echo("")
 
-    # By repository
-    repos: Counter[str] = Counter()
-    for s in sessions:
-        repos[s.repository or "(none)"] += 1
+    if len(providers) != 1 and multiple_providers_active():
+        click.echo("─── By provider ───")
+        by_provider: Counter[str] = Counter(s.provider for s in sessions)
+        for name, count in by_provider.most_common():
+            size = format_size(sum(s.disk_bytes for s in sessions if s.provider == name))
+            click.echo(f"  {count:4d}  {name:<10} {size:>7}")
+        click.echo("")
+
+    repos: Counter[str] = Counter(s.repository or "(none)" for s in sessions)
     click.echo("─── By repository ───")
     for repo, count in repos.most_common(10):
         click.echo(f"  {count:4d}  {repo}")
     click.echo("")
 
-    # Largest sessions
-    by_size = sorted(sessions, key=lambda s: s.disk_bytes, reverse=True)[:5]
     click.echo("─── Largest sessions ───")
-    for s in by_size:
-        click.echo(f"  {_format_size(s.disk_bytes):>6}  [{s.turn_count}↻]  {s.display_name}  │  {s.display_cwd}")
+    for s in sorted(sessions, key=lambda s: s.disk_bytes, reverse=True)[:5]:
+        click.echo(
+            f"  {format_size(s.disk_bytes):>6}  [{s.turn_count}↻]  "
+            f"{s.display_name}  │  {s.display_cwd}"
+        )
 
-    # By month
     months: Counter[str] = Counter()
     for s in sessions:
         ts = s.updated_at or s.created_at
@@ -70,5 +61,5 @@ def stats_cmd():
     if months:
         click.echo("")
         click.echo("─── By month ───")
-        for month in sorted(months.keys(), reverse=True)[:6]:
+        for month in sorted(months, reverse=True)[:6]:
             click.echo(f"  {month}  {months[month]:4d} sessions")
