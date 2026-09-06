@@ -58,8 +58,17 @@ mixes real prompts with injected and tool content under the same label:
   inflated cockpit's turn counts by **1.20×**.
 - Claude Code puts tool output in `type: "user"` records whose `message.content` is a
   list of `tool_result` blocks, and injected text behind `isMeta` / `promptSource`.
-  In one local history that was 2149 tool results against ~190 real prompts — a naive
-  reading over-reports turns by roughly **10×**.
+  The working rule, validated across every local transcript: a record is a human prompt
+  **iff `promptSource` is `typed`, `queued` or `suggestion_accepted`**. One tool-heavy
+  session has 7 real turns against 182 `user` records — a **26×** over-report if read
+  naively.
+
+Prefer an **allowlist** (what counts as a prompt) over a blocklist of things to skip:
+new harness features add new kinds of injected records, and a blocklist silently
+mis-counts them as conversation. Where an allowlist could under-count old transcripts,
+add a narrow fallback and verify against real data that it accepts nothing extra —
+`cockpit/providers/claude.py` does exactly this for transcripts predating
+`promptSource`.
 
 Classify in exactly one helper and have both `turns()` and any truncation logic call it.
 `count_prompts()` is deliberately derived from `turns()` in the base class so a provider
@@ -69,7 +78,17 @@ cannot end up with two disagreeing definitions of a turn.
 
 Declare only what you can actually do. `Capability.FORK` in particular means writing into
 a vendor's private state format; leaving it out gives a clean "not supported" message
-instead of a crash, and the picker and `fork` command both check before acting.
+instead of a crash, and the picker and `fork` command both check before acting. The
+Claude Code provider omits it — there is no branch concept upstream and nowhere to
+record a parent.
+
+## Deleting
+
+Sessions often own state outside the transcript. Claude Code keeps edit snapshots in
+`~/.claude/file-history/<session-id>/`, which the provider removes alongside the
+transcript and counts toward `disk_bytes` — otherwise `prune` orphans data and
+under-reports what it freed. Leave *shared* state alone: `~/.claude/history.jsonl` is
+global and already carries dangling references from Claude Code's own cleanup.
 
 ## Configuration
 

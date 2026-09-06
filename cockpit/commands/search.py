@@ -7,8 +7,14 @@ import re
 import click
 
 from cockpit.format import format_date, format_turns
-from cockpit.models import KIND_META, Session, Turn
+from cockpit.models import KIND_META, KIND_THINKING, KIND_TOOL, Session, Turn
 from cockpit.store import collect_sessions, multiple_providers_active, provider_for
+
+_KIND_MARKERS = {KIND_META: "~", KIND_TOOL: "^", KIND_THINKING: "?"}
+
+
+def _tag(turn: Turn) -> str:
+    return f"{turn.role}{_KIND_MARKERS.get(turn.kind, '')}{'*' if turn.sidechain else ''}"
 
 
 def _snippet(text: str, match: re.Match, context: int) -> str:
@@ -26,14 +32,14 @@ def search_session(
     context: int = 60,
     roles: tuple[str, ...] = ("user", "assistant"),
     include_subagents: bool = False,
-    include_meta: bool = False,
+    kinds: frozenset[str] = frozenset(),
 ) -> list[tuple[Turn, str]]:
     """Return (turn, snippet) pairs for matching transcript content."""
     hits: list[tuple[Turn, str]] = []
     for turn in provider_for(session).turns(session.id):
         if turn.role not in roles:
             continue
-        if not turn.is_message and not (include_meta and turn.kind == KIND_META):
+        if not turn.is_message and turn.kind not in kinds:
             continue
         if turn.sidechain and not include_subagents:
             continue
@@ -66,6 +72,8 @@ def search_session(
     is_flag=True,
     help="Also search harness-injected text (skill instructions, system notices).",
 )
+@click.option("--include-tools", is_flag=True, help="Also search tool calls and their output.")
+@click.option("--include-thinking", is_flag=True, help="Also search extended reasoning blocks.")
 @click.option("-C", "--context", default=60, help="Characters of context around each match.")
 def search_cmd(
     query: str,
@@ -78,6 +86,8 @@ def search_cmd(
     role: str,
     include_subagents: bool,
     include_meta: bool,
+    include_tools: bool,
+    include_thinking: bool,
     context: int,
 ):
     """Search across all session conversations."""
@@ -96,6 +106,15 @@ def search_cmd(
         sessions = [s for s in sessions if cwd in s.cwd]
 
     roles = ("user", "assistant") if role == "any" else (role,)
+    kinds = frozenset(
+        k
+        for k, on in (
+            (KIND_META, include_meta),
+            (KIND_TOOL, include_tools),
+            (KIND_THINKING, include_thinking),
+        )
+        if on
+    )
     show_provider = len(providers) != 1 and multiple_providers_active()
 
     found = 0
@@ -106,7 +125,7 @@ def search_cmd(
             context=context,
             roles=roles,
             include_subagents=include_subagents,
-            include_meta=include_meta,
+            kinds=kinds,
         )
         if not hits:
             continue
@@ -118,12 +137,7 @@ def search_cmd(
         )
         click.echo(f"  id: {s.qualified_id}")
         for turn, snippet in hits:
-            tag = turn.role
-            if turn.kind == KIND_META:
-                tag = f"{tag}~"
-            if turn.sidechain:
-                tag = f"{tag}*"
-            click.echo(f"  [{tag}] {snippet}")
+            click.echo(f"  [{_tag(turn)}] {snippet}")
 
     if found == 0:
         click.echo(f'No matches for "{query}".')

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from cockpit.config import Config
+from cockpit.providers import registered_names
 
 
 def _write(tmp_path, body: str) -> Path:
@@ -17,7 +18,9 @@ def test_missing_config_is_all_defaults(tmp_path):
     config = Config.load(tmp_path / "absent.toml")
     assert config.providers == []
     assert config.settings_for("copilot").resume_args == []
-    assert config.order() == ["copilot"]  # falls back to every registered provider
+    # With no config, every registered backend is used, in a stable order.
+    assert config.order() == sorted(registered_names())
+    assert {"copilot", "claude"} <= set(config.order())
 
 
 def test_legacy_copilot_args_still_apply(tmp_path):

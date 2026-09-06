@@ -2,8 +2,9 @@
 
 Manage, search, and clean up local coding-agent sessions.
 
-Today it drives [GitHub Copilot CLI](https://github.com/features/copilot/cli); the
-backend is pluggable, so Claude Code, Codex and others slot in behind the same commands
+Works across [GitHub Copilot CLI](https://github.com/features/copilot/cli) and
+[Claude Code](https://claude.com/claude-code) — one list, one search, one set of
+commands. Other agents slot in behind the same interface
 (see [docs/adding-a-provider.md](docs/adding-a-provider.md)).
 
 ## Prerequisites
@@ -50,14 +51,24 @@ cockpit search "flaky test" -i        # case-insensitive
 cockpit search 'TODO\(\w+\)' -e       # regular expression
 cockpit search deploy --role user     # only what you typed
 cockpit search deploy --repo myapp    # filter by repository
-cockpit search deploy --include-meta  # also search injected skill/system text
+cockpit search deploy -p claude       # only one backend
 cockpit search deploy -C 120          # wider snippets
 ```
 
-By default search covers real conversation only. Harness-injected text (skill bodies,
-system notices) and subagent transcripts are excluded — they match far more often than
-they help — and are reachable with `--include-meta` and `--include-subagents`. Matches
-in those categories are tagged `[user~]` and `[user*]` respectively.
+By default search covers real conversation only: what you typed and what the agent
+replied. Tool output, harness-injected text and subagent transcripts match far more
+often than they help, so each is opt-in:
+
+| Flag | Adds | Tag |
+|---|---|---|
+| *(default)* | your prompts and the agent's replies | `[user]` `[assistant]` |
+| `--include-meta` | skill bodies, system notices, slash-command scaffolding | `[user~]` |
+| `--include-tools` | tool calls and their output | `[user^]` `[assistant^]` |
+| `--include-thinking` | extended reasoning blocks | `[assistant?]` |
+| `--include-subagents` | anything produced by a subagent | trailing `*` |
+
+For one Copilot query this is the difference between 24 sessions of real conversation
+and 52 where most matches sit inside skill instructions.
 
 ## Picker keybindings
 
@@ -74,21 +85,41 @@ in those categories are tagged `[user~]` and `[user*]` respectively.
 Optional config file at `~/.config/cockpit/config.toml`:
 
 ```toml
-providers = ["copilot"]        # which backends to use, in display order
+providers = ["copilot", "claude"]   # which backends to use, in display order
 
 [providers.copilot]
-resume_args = ["--yolo"]       # extra args passed when resuming
+resume_args = ["--yolo"]            # extra args passed when resuming
 state_dir = "~/.copilot/session-state"
+
+[providers.claude]
+enabled = true
+state_dir = "~/.claude"
 ```
+
+With no config file, every backend found on the machine is used.
 
 The older top-level `copilot_args = [...]` key still works.
 
+## Backends
+
+| | Copilot CLI | Claude Code |
+|---|---|---|
+| store | `~/.copilot/session-state/<id>/` | `~/.claude/projects/<cwd-slug>/<id>.jsonl` |
+| list / info / search / stats | ✅ | ✅ |
+| resume | ✅ | ✅ |
+| delete / prune | ✅ | ✅ (also drops `file-history/<id>/`) |
+| fork | ✅ | ✗ — no branch concept upstream |
+
+`cockpit providers` shows what was found on your machine.
+
 ## Turn counts
 
-A "turn" is a message *you typed*. Agent transcripts also carry harness-injected
-prompts (skill bodies, system notices) and subagent traffic under the same record type;
-cockpit filters those out, so its counts run lower than a raw record count — about 20%
-lower for Copilot histories. `fork -n N` keeps the same N that `list` displays.
+A "turn" is a message *you typed*. Agent transcripts file a lot more than that under
+the same record type — tool output, skill bodies, system notices, slash-command
+scaffolding, subagent traffic — so cockpit's counts run lower than a raw record count.
+On this author's history that is ~20% lower for Copilot, and up to 26× lower for a
+tool-heavy Claude Code session (7 real turns against 182 `user` records).
+`fork -n N` keeps the same N that `list` displays.
 
 ## Example output
 
@@ -101,6 +132,7 @@ $ cockpit list -n 5
   2026-05-12 09:02   [18↻]  Review PR #42  │  ~/projects/myapp
 
 $ cockpit providers
+  ●  claude     delete,resume          ~/.claude
   ●  copilot    delete,fork,resume     ~/.copilot/session-state
 ```
 

@@ -72,3 +72,78 @@ def configured(monkeypatch, state_dir):
     monkeypatch.setattr("cockpit.store.get_config", lambda: config)
     yield config
     get_config.cache_clear()
+
+
+# --- Claude Code fixtures ------------------------------------------------
+
+
+def write_claude_session(root, session_id: str, records: list[dict], *, project: str = "-tmp-project"):
+    """Create a Claude Code transcript at <root>/projects/<project>/<id>.jsonl."""
+    project_dir = root / "projects" / project
+    project_dir.mkdir(parents=True, exist_ok=True)
+    path = project_dir / f"{session_id}.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+    return path
+
+
+def cc_prompt(text: str, *, source: str = "typed", **extra) -> dict:
+    return {
+        "type": "user",
+        "promptSource": source,
+        "message": {"role": "user", "content": text},
+        "timestamp": "2026-01-01T00:00:00Z",
+        "cwd": "/tmp/project",
+        **extra,
+    }
+
+
+def cc_tool_result(text: str, **extra) -> dict:
+    return {
+        "type": "user",
+        "message": {"role": "user", "content": [{"type": "tool_result", "content": text}]},
+        "timestamp": "2026-01-01T00:00:01Z",
+        **extra,
+    }
+
+
+def cc_reply(*blocks, **extra) -> dict:
+    return {
+        "type": "assistant",
+        "message": {"role": "assistant", "content": list(blocks)},
+        "timestamp": "2026-01-01T00:00:02Z",
+        **extra,
+    }
+
+
+def text_block(text: str) -> dict:
+    return {"type": "text", "text": text}
+
+
+@pytest.fixture
+def claude_root(tmp_path):
+    root = tmp_path / "claude"
+    (root / "projects").mkdir(parents=True)
+    return root
+
+
+@pytest.fixture
+def claude(claude_root):
+    from cockpit.providers.claude import ClaudeProvider
+
+    return ClaudeProvider(ProviderSettings(state_dir=claude_root))
+
+
+@pytest.fixture
+def both(monkeypatch, state_dir, claude_root):
+    """Enable both backends against temporary stores."""
+    config = Config(
+        providers=["copilot", "claude"],
+        settings={
+            "copilot": ProviderSettings(state_dir=state_dir),
+            "claude": ProviderSettings(state_dir=claude_root),
+        },
+    )
+    get_config.cache_clear()
+    monkeypatch.setattr("cockpit.store.get_config", lambda: config)
+    yield config
+    get_config.cache_clear()

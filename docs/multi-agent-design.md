@@ -291,14 +291,26 @@ badge — an unlabelled cross-agent result list is confusing.
    `picker.py` (route delete and resume through the provider). Land tests here — the
    `tests/` directory is currently empty apart from `__init__.py`, and this is the step
    where a regression is invisible.
-2. **Add the Claude Code provider** — read-only verbs first (list, info, search, stats).
-   Get turn classification right against real data; that's the whole game.
-3. **Cross-agent picker and search.** Provider badges, `-p` filter, unified sort.
-4. **Write verbs for Claude Code** — delete, then prune with the corrected "empty"
-   definition, then fork behind `--experimental`.
-5. **Optional `rg` prefilter**, once there's enough history to feel the scan.
+2. **✅ Done — add the Claude Code provider.** Classification rule, validated against
+   every local transcript (versions 2.1.226–2.1.261): a `user` record is a human prompt
+   **iff `promptSource` is `typed`, `queued` or `suggestion_accepted`**, with a
+   conservative fallback for transcripts predating that field (it accepts nothing extra
+   on current data). Everything else under `type: "user"` is tool output, a
+   local-command caveat, a task notification, slash-command scaffolding, or a
+   compaction preamble. Yields 102 prompts across 22 sessions; the 5 sessions it scores
+   as empty were each verified to be someone opening Claude Code and typing `/exit`.
 
-Steps 1–3 deliver the actual ask. 4–5 are follow-ups.
+3. **✅ Done — cross-agent picker and search.** Provider badges appear only when more
+   than one backend is live, `-p` filters every listing command, and bare uuids resolve
+   across backends with `provider:id` as the tie-break.
+
+4. **Write verbs for Claude Code** — ✅ delete and prune (delete also removes
+   `file-history/<id>/`, which is session-scoped and would otherwise be orphaned;
+   `history.jsonl` is left alone since it is shared global state that already carries
+   dangling references). Fork remains **not offered**: Claude Code has no branch
+   concept and no sidecar to record `branch_of`.
+5. **Optional `rg` prefilter**, once there's enough history to feel the scan. Still not
+   needed: 185 sessions list in 0.62 s and a full cross-agent search runs in 1.2 s.
 
 ### One thing I'd push back on
 

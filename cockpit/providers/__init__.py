@@ -43,6 +43,7 @@ def build(name: str, settings: ProviderSettings | None = None) -> Provider:
 
 # Registration side effects. Keep imports at the bottom: provider modules import
 # from this package.
+from cockpit.providers import claude as _claude  # noqa: E402,F401
 from cockpit.providers import copilot as _copilot  # noqa: E402,F401
 
 __all__ = [
