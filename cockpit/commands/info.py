@@ -15,10 +15,14 @@ def info_cmd(session_id: str):
     """Show detailed information about a session."""
     provider, session = resolve(session_id)
 
-    dot = "● ACTIVE" if session.active else "  inactive"
+    state = "● ACTIVE" if session.active else "  inactive"
+    if session.status:
+        state += f" ({session.status})"
+    if session.pid:
+        state += f" (pid {session.pid})"
     click.echo(f"Session:    {session.id}")
     click.echo(f"Provider:   {provider.label}")
-    click.echo(f"Status:     {dot}" + (f" (pid {session.pid})" if session.pid else ""))
+    click.echo(f"Status:     {state}")
     click.echo(f"Summary:    {session.display_name}")
     click.echo(f"Directory:  {session.display_cwd}")
     if session.repository:

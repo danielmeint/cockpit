@@ -268,3 +268,34 @@ def test_size_and_delete_include_edit_snapshots(claude, claude_root):
 def test_delete_survives_a_session_without_snapshots(claude, claude_root):
     write_claude_session(claude_root, "s1", [cc_prompt("hi")])
     assert claude.delete("s1") > 0
+
+
+def test_status_is_surfaced_for_a_live_session(claude, claude_root):
+    import json
+    import os
+
+    from click.testing import CliRunner
+
+    from cockpit.cli import cli
+    from cockpit.config import Config, get_config
+    from cockpit.providers import ProviderSettings
+
+    write_claude_session(claude_root, "s1", [cc_prompt("hi")])
+    sessions = claude_root / "sessions"
+    sessions.mkdir()
+    (sessions / "live.json").write_text(
+        json.dumps({"pid": os.getpid(), "sessionId": "s1", "status": "busy"})
+    )
+
+    config = Config(providers=["claude"], settings={"claude": ProviderSettings(state_dir=claude_root)})
+    get_config.cache_clear()
+    import cockpit.store as store
+
+    original = store.get_config
+    store.get_config = lambda: config
+    try:
+        assert "busy" in CliRunner().invoke(cli, ["info", "s1"]).output
+        assert "BUSY" in CliRunner().invoke(cli, ["_preview", "s1"]).output
+    finally:
+        store.get_config = original
+        get_config.cache_clear()

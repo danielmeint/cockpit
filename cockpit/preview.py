@@ -40,7 +40,8 @@ def preview_cmd(session_id: str):
 
     header = [f"{_CYAN}Turns: {session.turn_count}{_RESET}", f"Size: {format_size(session.disk_bytes)}"]
     if session.active:
-        header.insert(0, f"{_GREEN}● ACTIVE{_RESET}")
+        label = f"● {session.status.upper()}" if session.status else "● ACTIVE"
+        header.insert(0, f"{_GREEN}{label}{_RESET}")
     header.append(f"{_DIM}{provider.label}{_RESET}")
     click.echo("  │  ".join(header))
 

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "cockpit"
 version = "0.1.0"
-description = "Manage, search, and clean up GitHub Copilot CLI sessions"
+description = "Manage, search, and clean up local coding-agent sessions (Copilot CLI, Claude Code)"
 readme = "README.md"
 requires-python = ">=3.11"
 authors = [
