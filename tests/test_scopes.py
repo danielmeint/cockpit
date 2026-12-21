@@ -188,3 +188,108 @@ def test_scope_search_spans_claude_and_antigravity_personal_only(monkeypatch, tm
     assert captured["content_search"] is True
 
     get_config.cache_clear()
+
+
+def test_exclude_cwd_hides_noise_unless_all_is_passed(monkeypatch, tmp_path):
+    claude_dir = tmp_path / "claude"
+    write_claude_session(
+        claude_dir,
+        "real1",
+        [
+            cc_prompt("real work on widget", cwd="/Users/daniel/projects/personal/cockpit"),
+            {"type": "ai-title", "aiTitle": "Real Session"},
+        ],
+    )
+    write_claude_session(
+        claude_dir,
+        "smoke1",
+        [
+            cc_prompt("smoke test widget", cwd="/Users/daniel/.local/share/agent-harness/smoke/run1"),
+            {"type": "ai-title", "aiTitle": "Smoke Session"},
+        ],
+    )
+
+    config = Config(
+        providers=["claude"],
+        settings={"claude": ProviderSettings(type="claude", state_dir=claude_dir)},
+        exclude_cwd=["*/agent-harness/smoke*"],
+    )
+    get_config.cache_clear()
+    monkeypatch.setattr("cockpit.store.get_config", lambda: config)
+    monkeypatch.setattr("cockpit.commands.search.get_config", lambda: config)
+    monkeypatch.setattr("cockpit.commands.picker.get_config", lambda: config)
+
+    runner = CliRunner()
+
+    out_list = runner.invoke(cli, ["list"]).output
+    assert "Real Session" in out_list
+    assert "Smoke Session" not in out_list
+
+    out_list_all = runner.invoke(cli, ["list", "--all"]).output
+    assert "Real Session" in out_list_all
+    assert "Smoke Session" in out_list_all
+
+    out_search = runner.invoke(cli, ["search", "widget", "--fts"]).output
+    assert "claude:real1" in out_search
+    assert "claude:smoke1" not in out_search
+
+    out_search_all = runner.invoke(cli, ["search", "widget", "--fts", "--all"]).output
+    assert "claude:real1" in out_search_all
+    assert "claude:smoke1" in out_search_all
+
+    get_config.cache_clear()
+
+
+def test_fzf_scope_cycling_and_mode_toggle(monkeypatch, tmp_path):
+    from cockpit.commands.picker import (
+        build_transform_action,
+        format_prompt,
+        next_scope,
+        parse_prompt,
+    )
+
+    assert format_prompt("sessions", None) == "sessions [all]> "
+    assert format_prompt("content", "personal") == "content [personal]> "
+    assert parse_prompt("content [personal]> ") == ("content", "personal")
+    assert parse_prompt("sessions [all]> ") == ("sessions", None)
+
+    scopes = {"personal": ["claude-personal"], "work": ["claude-work"]}
+    assert next_scope(None, scopes) == "personal"
+    assert next_scope("personal", scopes) == "work"
+    assert next_scope("work", scopes) is None
+
+    config = Config(
+        providers=["claude-personal", "claude-work"],
+        settings={
+            "claude-personal": ProviderSettings(type="claude", state_dir=tmp_path / "p"),
+            "claude-work": ProviderSettings(type="claude", state_dir=tmp_path / "w"),
+        },
+        scopes=scopes,
+    )
+    get_config.cache_clear()
+    monkeypatch.setattr("cockpit.commands.picker.get_config", lambda: config)
+
+    # Toggle sessions [personal] -> content [personal]
+    act = build_transform_action("toggle-mode", "sessions [personal]> ", query="tk")
+    assert "disable-search" in act
+    assert "change-prompt(content [personal]> )" in act
+    assert "--scope=personal" in act
+
+    # Cycle content [personal] -> content [work]
+    act2 = build_transform_action("next-scope", "content [personal]> ", query="tk")
+    assert "change-prompt(content [work]> )" in act2
+    assert "_fzf-search" in act2
+    assert "--scope=work" in act2
+
+    # Cycle content [work] -> content [all]
+    act3 = build_transform_action("next-scope", "content [work]> ", query="tk")
+    assert "change-prompt(content [all]> )" in act3
+    assert "--scope=" not in act3
+
+    # CLI _fzf-action wrapper outputs the same transform string
+    runner = CliRunner()
+    res = runner.invoke(cli, ["_fzf-action", "next-scope", "--prompt", "sessions [all]> "])
+    assert res.exit_code == 0, res.output
+    assert "change-prompt(sessions [personal]> )" in res.output
+
+    get_config.cache_clear()

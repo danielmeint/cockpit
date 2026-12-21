@@ -14,12 +14,14 @@ from cockpit.store import collect_sessions, multiple_providers_active, resolve_s
 @click.option("--size", is_flag=True, help="Show disk usage per session.")
 @click.option("-p", "--provider", "providers", multiple=True, help="Limit to these providers.")
 @click.option("-s", "--scope", "scopes", multiple=True, help="Limit to these configured scopes.")
+@click.option("--all", "include_excluded", is_flag=True, help="Include sessions matching exclude_cwd.")
 def list_cmd(
     limit: int,
     empty: bool,
     size: bool,
     providers: tuple[str, ...],
     scopes: tuple[str, ...],
+    include_excluded: bool,
 ):
     """List sessions with turn counts."""
     selected = resolve_selection(providers, scopes)
@@ -28,6 +30,7 @@ def list_cmd(
         include_empty=empty,
         compute_disk=size,
         providers=selected,
+        include_excluded=include_excluded,
     )
 
     if not sessions:

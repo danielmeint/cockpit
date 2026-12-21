@@ -96,12 +96,15 @@ def collect_sessions(
     candidates: dict[str, set[str] | None] | None = None,
     use_index: bool = True,
     sync_index: bool = True,
+    include_excluded: bool = False,
 ) -> list[Session]:
     """Sessions from every enabled provider, newest first, active first.
 
     ``candidates`` optionally maps a provider name to the only ids worth reading; a
     provider missing from the mapping (or mapped to None) is walked in full.
     """
+    config = get_config()
+    filter_excluded = not include_excluded and bool(config.exclude_cwd)
     active_providers = enabled_providers(providers)
     if (
         use_index
@@ -110,14 +113,18 @@ def collect_sessions(
         and active_providers
         and all(p.session_fingerprints() is not None for p in active_providers)
     ):
-        return get_index().list_sessions(
+        sessions = get_index().list_sessions(
             active_providers,
-            limit=limit,
+            limit=0 if filter_excluded else limit,
             include_empty=include_empty,
             sync_first=sync_index,
         )
+        if filter_excluded:
+            sessions = [s for s in sessions if not config.is_excluded_cwd(s.cwd)]
+            return sessions[:limit] if limit > 0 else sessions
+        return sessions
 
-    sessions: list[Session] = []
+    sessions = []
     for provider in active_providers:
         only = candidates.get(provider.name) if candidates else None
         sessions.extend(
@@ -128,6 +135,9 @@ def collect_sessions(
                 compute_turns=compute_turns,
             )
         )
+
+    if filter_excluded:
+        sessions = [s for s in sessions if not config.is_excluded_cwd(s.cwd)]
 
     # Active first, then most recently touched.
     sessions.sort(key=lambda s: (s.active, s.updated_at or s.created_at), reverse=True)

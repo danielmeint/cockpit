@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import os
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -31,6 +32,8 @@ class Config:
     settings: dict[str, ProviderSettings] = field(default_factory=dict)
     #: named groups of provider instance names (e.g. personal = ["claude-personal", "agy-personal"])
     scopes: dict[str, list[str]] = field(default_factory=dict)
+    #: glob patterns matched against session cwd to hide noise (e.g. smoke tests)
+    exclude_cwd: list[str] = field(default_factory=list)
 
     def settings_for(self, name: str) -> ProviderSettings:
         return self.settings.get(name, ProviderSettings())
@@ -40,6 +43,15 @@ class Config:
 
     def known_provider_names(self) -> set[str]:
         return set(self.providers) | set(self.settings) | set(registered_names())
+
+    def is_excluded_cwd(self, cwd: str) -> bool:
+        if not cwd or not self.exclude_cwd:
+            return False
+        for pattern in self.exclude_cwd:
+            expanded = os.path.expanduser(pattern)
+            if fnmatch.fnmatch(cwd, expanded):
+                return True
+        return False
 
     def expand_selection(
         self,
@@ -114,6 +126,9 @@ class Config:
                 if isinstance(members, list):
                     scopes[str(scope_name)] = [str(m) for m in members]
 
+        raw_exclude = data.get("exclude_cwd", [])
+        exclude_cwd = [str(p) for p in raw_exclude] if isinstance(raw_exclude, list) else []
+
         # Backwards compatibility: top-level `copilot_args` predates the provider layer.
         legacy = data.get("copilot_args")
         if legacy:
@@ -122,7 +137,7 @@ class Config:
                 existing.resume_args = list(legacy)
             settings["copilot"] = existing
 
-        return cls(providers=names, settings=settings, scopes=scopes)
+        return cls(providers=names, settings=settings, scopes=scopes, exclude_cwd=exclude_cwd)
 
 
 @lru_cache(maxsize=1)

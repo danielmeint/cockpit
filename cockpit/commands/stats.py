@@ -13,11 +13,16 @@ from cockpit.store import collect_sessions, multiple_providers_active, resolve_s
 @click.command()
 @click.option("-p", "--provider", "providers", multiple=True, help="Limit to these providers.")
 @click.option("-s", "--scope", "scopes", multiple=True, help="Limit to these configured scopes.")
-def stats_cmd(providers: tuple[str, ...], scopes: tuple[str, ...]):
+@click.option("--all", "include_excluded", is_flag=True, help="Include sessions matching exclude_cwd.")
+def stats_cmd(providers: tuple[str, ...], scopes: tuple[str, ...], include_excluded: bool):
     """Show aggregate session statistics."""
     selected = resolve_selection(providers, scopes)
     sessions = collect_sessions(
-        limit=0, include_empty=True, compute_disk=True, providers=selected
+        limit=0,
+        include_empty=True,
+        compute_disk=True,
+        providers=selected,
+        include_excluded=include_excluded,
     )
     if not sessions:
         click.echo("No sessions found.")

@@ -6,7 +6,13 @@ from cockpit.commands.fork import fork_cmd
 from cockpit.commands.index import index_cmd
 from cockpit.commands.info import info_cmd
 from cockpit.commands.list import list_cmd
-from cockpit.commands.picker import delete_cmd, fzf_reload_cmd, fzf_search_cmd, picker_cmd
+from cockpit.commands.picker import (
+    delete_cmd,
+    fzf_action_cmd,
+    fzf_reload_cmd,
+    fzf_search_cmd,
+    picker_cmd,
+)
 from cockpit.commands.providers import providers_cmd
 from cockpit.commands.prune import prune_cmd
 from cockpit.commands.search import search_cmd
@@ -36,6 +42,7 @@ class CockpitGroup(click.Group):
     is_flag=True,
     help="Start the default picker in live full-text content search mode.",
 )
+@click.option("--all", "include_excluded", is_flag=True, help="Include sessions matching exclude_cwd.")
 @click.pass_context
 def cli(
     ctx: click.Context,
@@ -44,6 +51,7 @@ def cli(
     providers: tuple[str, ...],
     scopes: tuple[str, ...],
     content: bool,
+    include_excluded: bool,
 ):
     """Manage, search, and clean up local coding-agent sessions."""
     if ctx.invoked_subcommand is None:
@@ -54,6 +62,7 @@ def cli(
             providers=providers,
             scopes=scopes,
             content=content,
+            include_excluded=include_excluded,
         )
 
 
@@ -68,6 +77,7 @@ cli.add_command(search_cmd, "search")
 cli.add_command(stats_cmd, "stats")
 
 # Internal commands used by fzf bindings.
+cli.add_command(fzf_action_cmd, "_fzf-action")
 cli.add_command(fzf_reload_cmd, "_fzf-reload")
 cli.add_command(fzf_search_cmd, "_fzf-search")
 cli.add_command(preview_cmd, "_preview")

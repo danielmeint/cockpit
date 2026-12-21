@@ -91,6 +91,7 @@ falls back to a full scan, so results never depend on whether ripgrep is present
 |----------|-------------------------------------------------|
 | `enter`  | Resume selected session                         |
 | `ctrl-s` | Toggle between session list and live FTS5 search |
+| `ctrl-g` | Cycle configured scopes (`all → personal → …`)  |
 | `ctrl-y` | Copy session ID to clipboard                    |
 | `ctrl-d` | Delete session + refresh list                   |
 | `ctrl-f` | Fork session                                    |

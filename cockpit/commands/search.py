@@ -10,6 +10,7 @@ import sys
 import click
 
 from cockpit.commands.picker import format_fzf_line, resume_session, run_picker
+from cockpit.config import get_config
 from cockpit.format import format_date, format_turns
 from cockpit.models import KIND_META, KIND_THINKING, KIND_TOOL, Session, Turn
 from cockpit.prefilter import safe_probe
@@ -212,6 +213,7 @@ def _pick_matches(
 @click.option("-C", "--context", default=60, help="Characters of context around each match.")
 @click.option("--pick", is_flag=True, help="Open matches in fzf and resume the chosen session.")
 @click.option("--live", is_flag=True, help="Open interactive live FTS5 content search in fzf.")
+@click.option("--all", "include_excluded", is_flag=True, help="Include sessions matching exclude_cwd.")
 @click.option(
     "--no-index",
     is_flag=True,
@@ -241,6 +243,7 @@ def search_cmd(
     context: int,
     pick: bool,
     live: bool,
+    include_excluded: bool,
     no_index: bool,
     no_prefilter: bool,
 ):
@@ -252,6 +255,7 @@ def search_cmd(
             providers=providers,
             scopes=scopes,
             content_search=True,
+            include_excluded=include_excluded,
         )
         return
 
@@ -265,6 +269,8 @@ def search_cmd(
 
     selected = resolve_selection(providers, scopes)
     active = enabled_providers(selected)
+    config = get_config()
+    filter_excluded = not include_excluded and bool(config.exclude_cwd)
 
     roles = ("user", "assistant") if role == "any" else (role,)
     kinds = frozenset(
@@ -291,7 +297,7 @@ def search_cmd(
         matches = get_index().search_fts(
             query,
             active,
-            limit=limit,
+            limit=0 if filter_excluded else limit,
             repo=repo,
             cwd=cwd,
             roles=roles,
@@ -314,7 +320,7 @@ def search_cmd(
                 active,
                 regex=regex,
                 ignore_case=ignore_case,
-                limit=limit,
+                limit=0 if filter_excluded else limit,
                 repo=repo,
                 cwd=cwd,
                 roles=roles,
@@ -341,6 +347,7 @@ def search_cmd(
                 providers=selected,
                 candidates=candidates,
                 use_index=False,
+                include_excluded=include_excluded,
             )
             if repo:
                 sessions = [s for s in sessions if repo.lower() in (s.repository or "").lower()]
@@ -366,6 +373,11 @@ def search_cmd(
                     if full and full.summary:
                         s.summary = full.summary
                 matches.append((s, hits))
+
+    if filter_excluded:
+        matches = [(s, hits) for s, hits in matches if not config.is_excluded_cwd(s.cwd)]
+        if limit > 0:
+            matches = matches[:limit]
 
     if not matches:
         click.echo(f'No matches for "{query}".')
