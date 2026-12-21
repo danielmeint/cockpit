@@ -34,16 +34,19 @@ def provider_class(name: str) -> type[Provider] | None:
 
 
 def build(name: str, settings: ProviderSettings | None = None) -> Provider:
-    cls = _REGISTRY.get(name)
+    backend_type = settings.type if settings and settings.type else name
+    cls = _REGISTRY.get(backend_type)
     if cls is None:
         known = ", ".join(sorted(_REGISTRY)) or "(none)"
-        raise ProviderError(f"Unknown provider '{name}'. Known providers: {known}.")
-    return cls(settings)
+        raise ProviderError(f"Unknown provider '{backend_type}'. Known providers: {known}.")
+    return cls(settings, name=name)
 
 
 # Registration side effects. Keep imports at the bottom: provider modules import
 # from this package.
+from cockpit.providers import antigravity as _antigravity  # noqa: E402,F401
 from cockpit.providers import claude as _claude  # noqa: E402,F401
+from cockpit.providers import codex as _codex  # noqa: E402,F401
 from cockpit.providers import copilot as _copilot  # noqa: E402,F401
 
 __all__ = [

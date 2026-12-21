@@ -6,11 +6,11 @@ not require touching the command layer.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 
 from cockpit.config import get_config
 from cockpit.models import Session, Turn
-from cockpit.providers import Provider, ProviderError, build, provider_class
+from cockpit.providers import Provider, ProviderError, build
 
 
 class SessionNotFoundError(ProviderError):
@@ -49,10 +49,21 @@ def enabled_providers(names: list[str] | None = None) -> list[Provider]:
     return providers
 
 
+def resolve_selection(
+    providers: Sequence[str] | None = None,
+    scopes: Sequence[str] | None = None,
+) -> list[str] | None:
+    """Expand ``--provider`` and ``--scope`` flags via the active config."""
+    return get_config().expand_selection(
+        list(providers) if providers else None,
+        list(scopes) if scopes else None,
+    )
+
+
 def split_id(session_id: str) -> tuple[str | None, str]:
     """Split a ``provider:id`` address; a bare id yields ``(None, id)``."""
     name, sep, rest = session_id.partition(":")
-    if sep and provider_class(name) is not None:
+    if sep and name in get_config().known_provider_names():
         return name, rest
     return None, session_id
 
@@ -75,6 +86,7 @@ def collect_sessions(
     limit: int = 50,
     include_empty: bool = False,
     compute_disk: bool = False,
+    compute_turns: bool = True,
     providers: list[str] | None = None,
     candidates: dict[str, set[str] | None] | None = None,
 ) -> list[Session]:
@@ -88,7 +100,10 @@ def collect_sessions(
         only = candidates.get(provider.name) if candidates else None
         sessions.extend(
             provider.discover(
-                include_empty=include_empty, compute_disk=compute_disk, only_ids=only
+                include_empty=include_empty,
+                compute_disk=compute_disk,
+                only_ids=only,
+                compute_turns=compute_turns,
             )
         )
 

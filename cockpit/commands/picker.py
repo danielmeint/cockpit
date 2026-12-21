@@ -17,6 +17,7 @@ from cockpit.store import (
     delete_session,
     multiple_providers_active,
     resolve,
+    resolve_selection,
 )
 
 _BOLD = "\033[1m"
@@ -28,9 +29,15 @@ _BLUE = "\033[34m"
 _RESET = "\033[0m"
 
 
-def _fzf_line(s: Session, *, show_provider: bool) -> str:
+def format_fzf_line(
+    s: Session,
+    *,
+    show_provider: bool,
+    badge_width: int = 8,
+    extra: str = "",
+) -> str:
     dot = f"{_GREEN}●{_RESET} " if s.active else "  "
-    badge = f"{_BLUE}{s.provider:>8}{_RESET}  " if show_provider else ""
+    badge = f"{_BLUE}{s.provider:>{badge_width}}{_RESET}  " if show_provider else ""
     branch = f" {_MAGENTA}⑂{_RESET}" if s.is_branch else ""
     name_color = _BOLD if s.turn_count > 0 else _DIM
     display = (
@@ -38,22 +45,64 @@ def _fzf_line(s: Session, *, show_provider: bool) -> str:
         f"{name_color}{s.display_name}{_RESET}{branch}  │  {_DIM}{s.display_cwd}{_RESET}"
     )
     # Columns 1 and 2 are machine-readable; fzf displays column 3 only.
+    if extra:
+        return f"{s.qualified_id}\t{s.cwd}\t{display}\t{extra}"
     return f"{s.qualified_id}\t{s.cwd}\t{display}"
 
 
-def fzf_lines(limit: int = 50, include_empty: bool = False, providers: list[str] | None = None) -> str:
+def _fzf_line(s: Session, *, show_provider: bool, badge_width: int = 8) -> str:
+    return format_fzf_line(s, show_provider=show_provider, badge_width=badge_width)
+
+
+def fzf_lines(
+    limit: int = 50,
+    include_empty: bool = False,
+    providers: list[str] | None = None,
+) -> str:
     """Generate fzf input lines. Shared with the `_fzf-reload` binding."""
     sessions = collect_sessions(limit=limit, include_empty=include_empty, providers=providers)
-    show_provider = len(providers or []) != 1 and multiple_providers_active()
-    return "\n".join(_fzf_line(s, show_provider=show_provider) for s in sessions)
+    show_provider = (providers is None or len(providers) != 1) and multiple_providers_active()
+    badge_width = max((len(s.provider) for s in sessions), default=8) if show_provider else 0
+    return "\n".join(
+        _fzf_line(s, show_provider=show_provider, badge_width=badge_width) for s in sessions
+    )
 
 
-def _reload_argv(limit: int, empty: bool, providers: tuple[str, ...]) -> str:
+def _reload_argv(
+    limit: int,
+    empty: bool,
+    providers: tuple[str, ...],
+    scopes: tuple[str, ...] = (),
+) -> str:
     parts = [f"cockpit _fzf-reload --limit={limit}"]
     if empty:
         parts.append("--empty")
     parts.extend(f"--provider={p}" for p in providers)
+    parts.extend(f"--scope={s}" for s in scopes)
     return " ".join(parts)
+
+
+def resume_session(sid: str) -> None:
+    """Resolve and exec into the session's agent binary in its original directory."""
+    provider, session = resolve(sid)
+
+    if not provider.supports(Capability.RESUME):
+        click.echo(f"{provider.label} sessions cannot be resumed by cockpit.", err=True)
+        sys.exit(1)
+
+    if session.active:
+        click.echo(f"Session is already active (pid {session.pid}).")
+        click.echo(f"\n    {provider.resume_command(session)}")
+        sys.exit(1)
+
+    cwd = session.cwd or os.path.expanduser("~")
+    if not os.path.isdir(cwd):
+        click.echo(f"Original directory no longer exists ({cwd}); resuming in ~.", err=True)
+        cwd = os.path.expanduser("~")
+    argv = provider.resume_argv(session)
+    click.echo(f"Resuming in {cwd} ...")
+    os.chdir(cwd)
+    os.execvp(argv[0], argv)
 
 
 @click.command()
@@ -61,18 +110,26 @@ def _reload_argv(limit: int, empty: bool, providers: tuple[str, ...]) -> str:
 @click.option("-n", "--limit", default=50, help="Max sessions to show (0 = all).")
 @click.option("--empty", is_flag=True, help="Include sessions with 0 turns.")
 @click.option("-p", "--provider", "providers", multiple=True, help="Limit to these providers.")
-def picker_cmd(query: str, limit: int, empty: bool, providers: tuple[str, ...]):
+@click.option("-s", "--scope", "scopes", multiple=True, help="Limit to these configured scopes.")
+def picker_cmd(
+    query: str,
+    limit: int,
+    empty: bool,
+    providers: tuple[str, ...],
+    scopes: tuple[str, ...],
+):
     """Interactive session picker (default command)."""
     if shutil.which("fzf") is None:
         click.echo("fzf is required for the picker. Install it or use 'cockpit list'.", err=True)
         sys.exit(1)
 
-    fzf_input = fzf_lines(limit=limit, include_empty=empty, providers=list(providers) or None)
+    selected = resolve_selection(providers, scopes)
+    fzf_input = fzf_lines(limit=limit, include_empty=empty, providers=selected)
     if not fzf_input:
         click.echo("No sessions found.", err=True)
         sys.exit(1)
 
-    reload_cmd = _reload_argv(limit, empty, providers)
+    reload_cmd = _reload_argv(limit, empty, providers, scopes)
     result = subprocess.run(
         [
             "fzf",
@@ -100,31 +157,23 @@ def picker_cmd(query: str, limit: int, empty: bool, providers: tuple[str, ...]):
         sys.exit(0)
 
     sid = result.stdout.strip().split("\t")[0]
-    provider, session = resolve(sid)
-
-    if not provider.supports(Capability.RESUME):
-        click.echo(f"{provider.label} sessions cannot be resumed by cockpit.", err=True)
-        sys.exit(1)
-
-    if session.active:
-        click.echo(f"Session is already active (pid {session.pid}).")
-        click.echo(f"\n    {provider.resume_command(session)}")
-        sys.exit(1)
-
-    cwd = session.cwd or os.path.expanduser("~")
-    argv = provider.resume_argv(session)
-    click.echo(f"Resuming in {cwd} ...")
-    os.chdir(cwd)
-    os.execvp(argv[0], argv)
+    resume_session(sid)
 
 
 @click.command(hidden=True)
 @click.option("-n", "--limit", default=50)
 @click.option("--empty", is_flag=True)
 @click.option("-p", "--provider", "providers", multiple=True)
-def fzf_reload_cmd(limit: int, empty: bool, providers: tuple[str, ...]):
+@click.option("-s", "--scope", "scopes", multiple=True)
+def fzf_reload_cmd(
+    limit: int,
+    empty: bool,
+    providers: tuple[str, ...],
+    scopes: tuple[str, ...],
+):
     """Internal: regenerate fzf lines for the reload binding."""
-    click.echo(fzf_lines(limit=limit, include_empty=empty, providers=list(providers) or None))
+    selected = resolve_selection(providers, scopes)
+    click.echo(fzf_lines(limit=limit, include_empty=empty, providers=selected))
 
 
 @click.command(hidden=True)

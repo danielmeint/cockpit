@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
+import sys
 
 import click
 
+from cockpit.commands.picker import format_fzf_line, resume_session
 from cockpit.format import format_date, format_turns
 from cockpit.models import KIND_META, KIND_THINKING, KIND_TOOL, Session, Turn
 from cockpit.prefilter import safe_probe
@@ -14,6 +18,7 @@ from cockpit.store import (
     enabled_providers,
     multiple_providers_active,
     provider_for,
+    resolve_selection,
 )
 
 _KIND_MARKERS = {KIND_META: "~", KIND_TOOL: "^", KIND_THINKING: "?"}
@@ -30,6 +35,42 @@ def _snippet(text: str, match: re.Match, context: int) -> str:
     return ("…" if start > 0 else "") + body + ("…" if end < len(text) else "")
 
 
+def _search_and_count(
+    session: Session,
+    pattern: re.Pattern,
+    *,
+    max_snippets: int = 3,
+    context: int = 60,
+    roles: tuple[str, ...] = ("user", "assistant"),
+    include_subagents: bool = False,
+    kinds: frozenset[str] = frozenset(),
+    count_prompts: bool = False,
+) -> tuple[list[tuple[Turn, str]], int]:
+    """Return ``(hits, prompt_count)`` in a single pass over the session transcript."""
+    hits: list[tuple[Turn, str]] = []
+    prompts = 0
+    for turn in provider_for(session).turns(session.id):
+        if count_prompts and turn.is_prompt:
+            prompts += 1
+        if len(hits) >= max_snippets:
+            if not count_prompts:
+                break
+            continue
+        if turn.role not in roles:
+            continue
+        if not turn.is_message and turn.kind not in kinds:
+            continue
+        if turn.sidechain and not include_subagents:
+            continue
+        match = pattern.search(turn.text)
+        if match is None:
+            continue
+        hits.append((turn, _snippet(turn.text, match, context)))
+        if len(hits) >= max_snippets and not count_prompts:
+            break
+    return hits, prompts
+
+
 def search_session(
     session: Session,
     pattern: re.Pattern,
@@ -41,20 +82,16 @@ def search_session(
     kinds: frozenset[str] = frozenset(),
 ) -> list[tuple[Turn, str]]:
     """Return (turn, snippet) pairs for matching transcript content."""
-    hits: list[tuple[Turn, str]] = []
-    for turn in provider_for(session).turns(session.id):
-        if turn.role not in roles:
-            continue
-        if not turn.is_message and turn.kind not in kinds:
-            continue
-        if turn.sidechain and not include_subagents:
-            continue
-        match = pattern.search(turn.text)
-        if match is None:
-            continue
-        hits.append((turn, _snippet(turn.text, match, context)))
-        if len(hits) >= max_snippets:
-            break
+    hits, _ = _search_and_count(
+        session,
+        pattern,
+        max_snippets=max_snippets,
+        context=context,
+        roles=roles,
+        include_subagents=include_subagents,
+        kinds=kinds,
+        count_prompts=False,
+    )
     return hits
 
 
@@ -64,7 +101,7 @@ def _candidates(
     regex: bool,
     ignore_case: bool,
     include_tools: bool,
-    providers: tuple[str, ...],
+    providers: list[str] | None,
 ) -> dict[str, set[str] | None] | None:
     """Ask ripgrep which sessions could possibly match, before anything is parsed.
 
@@ -78,14 +115,68 @@ def _candidates(
         return None
     return {
         provider.name: provider.candidate_ids(probe, ignore_case=ignore_case)
-        for provider in enabled_providers(list(providers) or None)
+        for provider in enabled_providers(providers)
     }
+
+
+def _pick_matches(
+    matches: list[tuple[Session, list[tuple[Turn, str]]]],
+    *,
+    show_provider: bool,
+) -> None:
+    if shutil.which("fzf") is None:
+        click.echo("fzf is required for --pick.", err=True)
+        sys.exit(1)
+
+    badge_width = max((len(s.provider) for s, _ in matches), default=8) if show_provider else 0
+    lines: list[str] = []
+    for session, hits in matches:
+        snippet_blob = "\x1f".join(
+            f"[{_tag(turn)}] {snippet}".replace("\t", " ") for turn, snippet in hits
+        )
+        lines.append(
+            format_fzf_line(
+                session,
+                show_provider=show_provider,
+                badge_width=badge_width,
+                extra=snippet_blob,
+            )
+        )
+
+    preview_cmd = (
+        "cockpit _preview {1}; "
+        "printf '\\n\\033[2m─── matches ───\\033[0m\\n'; "
+        "printf '%s\\n' {4} | tr '\\037' '\\n'"
+    )
+    result = subprocess.run(
+        [
+            "fzf",
+            "--with-nth=3",
+            "--delimiter=\t",
+            "--ansi",
+            "--reverse",
+            "--height=~60%",
+            "--no-sort",
+            "--header=enter=resume  ctrl-y=copy ID",
+            f"--preview={preview_cmd}",
+            "--preview-window=down:10:wrap",
+            "--bind=ctrl-y:execute-silent(echo -n {1} | pbcopy)+abort",
+        ],
+        input="\n".join(lines),
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0 or not result.stdout.strip():
+        sys.exit(0)
+    sid = result.stdout.strip().split("\t")[0]
+    resume_session(sid)
 
 
 @click.command()
 @click.argument("query")
 @click.option("-n", "--limit", default=0, help="Max sessions to search (0 = all).")
 @click.option("-p", "--provider", "providers", multiple=True, help="Limit to these providers.")
+@click.option("-s", "--scope", "scopes", multiple=True, help="Limit to these configured scopes.")
 @click.option("--repo", default=None, help="Filter by repository name.")
 @click.option("--cwd", default=None, help="Filter by working directory (substring).")
 @click.option("-i", "--ignore-case", is_flag=True, help="Case-insensitive search.")
@@ -105,6 +196,7 @@ def _candidates(
 @click.option("--include-tools", is_flag=True, help="Also search tool calls and their output.")
 @click.option("--include-thinking", is_flag=True, help="Also search extended reasoning blocks.")
 @click.option("-C", "--context", default=60, help="Characters of context around each match.")
+@click.option("--pick", is_flag=True, help="Open matches in fzf and resume the chosen session.")
 @click.option(
     "--no-prefilter",
     is_flag=True,
@@ -114,6 +206,7 @@ def search_cmd(
     query: str,
     limit: int,
     providers: tuple[str, ...],
+    scopes: tuple[str, ...],
     repo: str | None,
     cwd: str | None,
     ignore_case: bool,
@@ -124,6 +217,7 @@ def search_cmd(
     include_tools: bool,
     include_thinking: bool,
     context: int,
+    pick: bool,
     no_prefilter: bool,
 ):
     """Search across all session conversations."""
@@ -133,6 +227,8 @@ def search_cmd(
     except re.error as e:
         raise click.BadParameter(f"Invalid search pattern: {e}") from e
 
+    selected = resolve_selection(providers, scopes)
+
     candidates = None
     if not no_prefilter:
         candidates = _candidates(
@@ -140,13 +236,14 @@ def search_cmd(
             regex=regex,
             ignore_case=ignore_case,
             include_tools=include_tools,
-            providers=providers,
+            providers=selected,
         )
 
     sessions = collect_sessions(
         limit=limit,
-        include_empty=False,
-        providers=list(providers) or None,
+        include_empty=True,
+        compute_turns=False,
+        providers=selected,
         candidates=candidates,
     )
     if repo:
@@ -164,21 +261,37 @@ def search_cmd(
         )
         if on
     )
-    show_provider = len(providers) != 1 and multiple_providers_active()
+    show_provider = (selected is None or len(selected) != 1) and multiple_providers_active()
 
-    found = 0
+    matches: list[tuple[Session, list[tuple[Turn, str]]]] = []
     for s in sessions:
-        hits = search_session(
+        hits, prompts = _search_and_count(
             s,
             pattern,
             context=context,
             roles=roles,
             include_subagents=include_subagents,
             kinds=kinds,
+            count_prompts=True,
         )
-        if not hits:
+        if not hits or prompts == 0:
             continue
-        found += 1
+        s.turn_count = prompts
+        if not s.summary:
+            full = provider_for(s).get(s.id)
+            if full and full.summary:
+                s.summary = full.summary
+        matches.append((s, hits))
+
+    if not matches:
+        click.echo(f'No matches for "{query}".')
+        return
+
+    if pick:
+        _pick_matches(matches, show_provider=show_provider)
+        return
+
+    for s, hits in matches:
         badge = f"{s.provider}  " if show_provider else ""
         click.echo(
             f"\n● {badge}{format_date(s)}  {format_turns(s)}  "
@@ -188,7 +301,4 @@ def search_cmd(
         for turn, snippet in hits:
             click.echo(f"  [{_tag(turn)}] {snippet}")
 
-    if found == 0:
-        click.echo(f'No matches for "{query}".')
-    else:
-        click.echo(f"\n{found} session(s) matched.")
+    click.echo(f"\n{len(matches)} session(s) matched.")

@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
-from cockpit.providers import ProviderSettings, registered_names
+from cockpit.providers import ProviderError, ProviderSettings, registered_names
 
 CONFIG_PATH = Path(os.environ.get("COCKPIT_CONFIG", "~/.config/cockpit/config.toml")).expanduser()
 
@@ -26,15 +26,53 @@ def _load_toml(path: Path) -> dict:
 
 @dataclass
 class Config:
-    #: provider names in display order; empty means "every registered provider"
+    #: provider instance names in display order; empty means "every registered provider"
     providers: list[str] = field(default_factory=list)
     settings: dict[str, ProviderSettings] = field(default_factory=dict)
+    #: named groups of provider instance names (e.g. personal = ["claude-personal", "agy-personal"])
+    scopes: dict[str, list[str]] = field(default_factory=dict)
 
     def settings_for(self, name: str) -> ProviderSettings:
         return self.settings.get(name, ProviderSettings())
 
     def order(self) -> list[str]:
         return self.providers or sorted(registered_names())
+
+    def known_provider_names(self) -> set[str]:
+        return set(self.providers) | set(self.settings) | set(registered_names())
+
+    def expand_selection(
+        self,
+        providers: list[str] | None = None,
+        scopes: list[str] | None = None,
+    ) -> list[str] | None:
+        """Resolve ``-p/--provider`` and ``-s/--scope`` into a flat provider list.
+
+        Returns None when neither is supplied (meaning "all configured providers").
+        Raises :class:`ProviderError` on an unknown scope name rather than guessing.
+        """
+        if not providers and not scopes:
+            return None
+
+        selected: list[str] = []
+        seen: set[str] = set()
+
+        def add(name: str) -> None:
+            if name not in seen:
+                seen.add(name)
+                selected.append(name)
+
+        for scope in scopes or []:
+            if scope not in self.scopes:
+                known = ", ".join(sorted(self.scopes)) or "(none configured)"
+                raise ProviderError(f"Unknown scope '{scope}'. Configured scopes: {known}.")
+            for name in self.scopes[scope]:
+                add(name)
+
+        for name in providers or []:
+            add(name)
+
+        return selected
 
     @classmethod
     def load(cls, path: Path | None = None) -> Config:
@@ -49,16 +87,32 @@ class Config:
             names, tables = [str(n) for n in raw], {}
         else:
             tables = {k: v for k, v in raw.items() if isinstance(v, dict)}
-            names = [str(n) for n in raw.get("enabled", [])] if "enabled" in raw else list(tables)
+            if "enabled" in raw:
+                names = [str(n) for n in raw.get("enabled", [])]
+            elif "order" in data and isinstance(data["order"], list):
+                names = [str(n) for n in data["order"]]
+            else:
+                names = list(tables)
 
         settings: dict[str, ProviderSettings] = {}
         for name, table in tables.items():
             state_dir = table.get("state_dir")
             settings[name] = ProviderSettings(
                 enabled=bool(table.get("enabled", True)),
+                type=str(table["type"]) if table.get("type") else None,
+                label=str(table["label"]) if table.get("label") else None,
+                binary=str(table["binary"]) if table.get("binary") else None,
                 state_dir=Path(state_dir).expanduser() if state_dir else None,
                 resume_args=list(table.get("resume_args", [])),
+                profile=str(table["profile"]) if table.get("profile") else None,
             )
+
+        raw_scopes = data.get("scopes", {})
+        scopes: dict[str, list[str]] = {}
+        if isinstance(raw_scopes, dict):
+            for scope_name, members in raw_scopes.items():
+                if isinstance(members, list):
+                    scopes[str(scope_name)] = [str(m) for m in members]
 
         # Backwards compatibility: top-level `copilot_args` predates the provider layer.
         legacy = data.get("copilot_args")
@@ -68,7 +122,7 @@ class Config:
                 existing.resume_args = list(legacy)
             settings["copilot"] = existing
 
-        return cls(providers=names, settings=settings)
+        return cls(providers=names, settings=settings, scopes=scopes)
 
 
 @lru_cache(maxsize=1)

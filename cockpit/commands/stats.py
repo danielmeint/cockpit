@@ -7,15 +7,17 @@ from collections import Counter
 import click
 
 from cockpit.format import format_size
-from cockpit.store import collect_sessions, multiple_providers_active
+from cockpit.store import collect_sessions, multiple_providers_active, resolve_selection
 
 
 @click.command()
 @click.option("-p", "--provider", "providers", multiple=True, help="Limit to these providers.")
-def stats_cmd(providers: tuple[str, ...]):
+@click.option("-s", "--scope", "scopes", multiple=True, help="Limit to these configured scopes.")
+def stats_cmd(providers: tuple[str, ...], scopes: tuple[str, ...]):
     """Show aggregate session statistics."""
+    selected = resolve_selection(providers, scopes)
     sessions = collect_sessions(
-        limit=0, include_empty=True, compute_disk=True, providers=list(providers) or None
+        limit=0, include_empty=True, compute_disk=True, providers=selected
     )
     if not sessions:
         click.echo("No sessions found.")
@@ -32,12 +34,13 @@ def stats_cmd(providers: tuple[str, ...]):
     click.echo(f"Disk usage:   {format_size(sum(s.disk_bytes for s in sessions))}")
     click.echo("")
 
-    if len(providers) != 1 and multiple_providers_active():
+    if (selected is None or len(selected) != 1) and multiple_providers_active():
         click.echo("─── By provider ───")
         by_provider: Counter[str] = Counter(s.provider for s in sessions)
+        width = max((len(name) for name in by_provider), default=10)
         for name, count in by_provider.most_common():
             size = format_size(sum(s.disk_bytes for s in sessions if s.provider == name))
-            click.echo(f"  {count:4d}  {name:<10} {size:>7}")
+            click.echo(f"  {count:4d}  {name:<{width}}  {size:>7}")
         click.echo("")
 
     repos: Counter[str] = Counter(s.repository or "(none)" for s in sessions)

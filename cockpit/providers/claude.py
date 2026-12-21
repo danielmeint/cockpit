@@ -211,9 +211,58 @@ class ClaudeProvider(Provider):
                 meta["prompts"] += 1
         return meta
 
-    def _build(self, path: Path, active: dict[str, tuple[int, str]], *, compute_disk: bool) -> Session:
+    def _scan_fast(self, path: Path) -> dict:
+        """Read only head + tail slices for cheap metadata when turns aren't needed."""
+        meta: dict = {"title": "", "cwd": "", "branch": "", "first": "", "last": "", "prompts": 0}
+        head_bytes = 32 * 1024
+        tail_bytes = 128 * 1024
+        try:
+            size = path.stat().st_size
+            if size <= head_bytes + tail_bytes:
+                return self._scan(path)
+            with open(path, "rb") as f:
+                head_chunk = f.read(head_bytes).decode("utf-8", errors="replace")
+                f.seek(size - tail_bytes)
+                tail_chunk = f.read(tail_bytes).decode("utf-8", errors="replace")
+        except OSError:
+            return meta
+
+        lines = head_chunk.splitlines()
+        # Drop the partial first line of the tail slice.
+        tail_lines = tail_chunk.splitlines()[1:]
+        for line in (*lines, *tail_lines):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            rtype = record.get("type")
+            if rtype == "ai-title":
+                meta["title"] = record.get("aiTitle") or meta["title"]
+            elif rtype == "summary" and not meta["title"]:
+                meta["title"] = record.get("summary") or ""
+            if not meta["cwd"] and record.get("cwd"):
+                meta["cwd"] = record["cwd"]
+            if record.get("gitBranch"):
+                meta["branch"] = record["gitBranch"]
+            ts = record.get("timestamp")
+            if ts:
+                meta["first"] = meta["first"] or ts
+                meta["last"] = ts
+        return meta
+
+    def _build(
+        self,
+        path: Path,
+        active: dict[str, tuple[int, str]],
+        *,
+        compute_disk: bool,
+        compute_turns: bool = True,
+    ) -> Session:
         sid = path.stem
-        meta = self._scan(path)
+        meta = self._scan(path) if compute_turns else self._scan_fast(path)
         pid, status = active.get(sid, (None, ""))
 
         try:
@@ -248,6 +297,7 @@ class ClaudeProvider(Provider):
         include_empty: bool = False,
         compute_disk: bool = False,
         only_ids: set[str] | None = None,
+        compute_turns: bool = True,
     ) -> Iterator[Session]:
         if not self.projects_dir.is_dir():
             return
@@ -255,8 +305,10 @@ class ClaudeProvider(Provider):
         for path in self.projects_dir.glob("*/*.jsonl"):
             if only_ids is not None and path.stem not in only_ids:
                 continue
-            session = self._build(path, active, compute_disk=compute_disk)
-            if not include_empty and session.is_empty:
+            session = self._build(
+                path, active, compute_disk=compute_disk, compute_turns=compute_turns
+            )
+            if compute_turns and not include_empty and session.is_empty:
                 continue
             yield session
 

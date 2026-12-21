@@ -2,9 +2,11 @@
 
 Manage, search, and clean up local coding-agent sessions.
 
-Works across [GitHub Copilot CLI](https://github.com/features/copilot/cli) and
-[Claude Code](https://claude.com/claude-code) — one list, one search, one set of
-commands. Other agents slot in behind the same interface
+Works across [GitHub Copilot CLI](https://github.com/features/copilot/cli),
+[Claude Code](https://claude.com/claude-code), Antigravity CLI, and OpenAI Codex — one
+list, one search, one set of commands. Supports multiple named profiles (e.g.
+`claude-personal` / `claude-work`, `agy-personal` / `agy-work`) and named scopes
+(`-s personal`, `-s work`). Other agents slot in behind the same interface
 (see [docs/adding-a-provider.md](docs/adding-a-provider.md)).
 
 ## Prerequisites
@@ -48,12 +50,13 @@ listing command takes `-p/--provider` to narrow to one backend.
 ### Search
 
 ```bash
-cockpit search "flaky test" -i        # case-insensitive
-cockpit search 'TODO\(\w+\)' -e       # regular expression
-cockpit search deploy --role user     # only what you typed
-cockpit search deploy --repo myapp    # filter by repository
-cockpit search deploy -p claude       # only one backend
-cockpit search deploy -C 120          # wider snippets
+cockpit search "flaky test" -i           # case-insensitive
+cockpit search "Techniker" -i -s personal --pick  # search scope & pick to resume
+cockpit search 'TODO\(\w+\)' -e          # regular expression
+cockpit search deploy --role user        # only what you typed
+cockpit search deploy --repo myapp       # filter by repository
+cockpit search deploy -p claude-personal # only one backend/profile
+cockpit search deploy -C 120             # wider snippets
 ```
 
 By default search covers real conversation only: what you typed and what the agent

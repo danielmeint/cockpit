@@ -38,8 +38,12 @@ class ProviderSettings:
     """Per-provider user configuration."""
 
     enabled: bool = True
+    type: str | None = None
+    label: str | None = None
+    binary: str | None = None
     state_dir: Path | None = None
     resume_args: list[str] = field(default_factory=list)
+    profile: str | None = None
 
 
 @dataclass
@@ -71,13 +75,22 @@ class Provider(ABC):
     default_state_dir: ClassVar[str]
     capabilities: ClassVar[frozenset[Capability]] = frozenset()
 
-    def __init__(self, settings: ProviderSettings | None = None) -> None:
+    def __init__(
+        self,
+        settings: ProviderSettings | None = None,
+        *,
+        name: str | None = None,
+    ) -> None:
         self.settings = settings or ProviderSettings()
-        raw = self.settings.state_dir or Path(self.default_state_dir)
+        cls = type(self)
+        self.name = name or cls.name
+        self.label = self.settings.label or (name or cls.label)
+        self.binary = self.settings.binary or cls.binary
+        raw = self.settings.state_dir or Path(cls.default_state_dir)
         self.state_dir = Path(raw).expanduser()
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
-        return f"<{type(self).__name__} state_dir={self.state_dir}>"
+        return f"<{type(self).__name__} name={self.name!r} state_dir={self.state_dir}>"
 
     # -- capability ------------------------------------------------------
 
@@ -102,12 +115,16 @@ class Provider(ABC):
         include_empty: bool = False,
         compute_disk: bool = False,
         only_ids: set[str] | None = None,
+        compute_turns: bool = True,
     ) -> Iterator[Session]:
         """Yield sessions in this store.
 
         ``only_ids`` restricts the walk to those ids and must be checked *before* any
         expensive per-session work, so a caller that already knows which sessions can
         possibly match does not pay to read the rest.
+
+        ``compute_turns=False`` lets callers (such as ``search``) skip counting human
+        turns during discovery when they are about to stream the transcript anyway.
         """
 
     @abstractmethod

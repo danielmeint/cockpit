@@ -8,7 +8,7 @@ import click
 
 from cockpit.format import format_date, format_size
 from cockpit.models import Session
-from cockpit.store import collect_sessions, provider_for
+from cockpit.store import collect_sessions, provider_for, resolve_selection
 
 _UNITS = {"h": 3600, "d": 86400, "w": 604800}
 
@@ -39,12 +39,20 @@ def _older_than(session: Session, max_age_secs: int, now: datetime) -> bool:
 @click.command()
 @click.option("--older-than", default=None, help="Only prune sessions older than this (e.g. 30d, 2w).")
 @click.option("-p", "--provider", "providers", multiple=True, help="Limit to these providers.")
+@click.option("-s", "--scope", "scopes", multiple=True, help="Limit to these configured scopes.")
 @click.option("--dry-run", is_flag=True, help="Show what would be deleted without deleting.")
 @click.option("--force", is_flag=True, help="Delete without confirmation.")
-def prune_cmd(older_than: str | None, providers: tuple[str, ...], dry_run: bool, force: bool):
+def prune_cmd(
+    older_than: str | None,
+    providers: tuple[str, ...],
+    scopes: tuple[str, ...],
+    dry_run: bool,
+    force: bool,
+):
     """Delete empty sessions (no human turns) to free disk space."""
+    selected = resolve_selection(providers, scopes)
     sessions = collect_sessions(
-        limit=0, include_empty=True, compute_disk=True, providers=list(providers) or None
+        limit=0, include_empty=True, compute_disk=True, providers=selected
     )
     candidates = [s for s in sessions if s.is_empty and not s.active]
 

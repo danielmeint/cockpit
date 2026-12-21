@@ -143,7 +143,14 @@ class CopilotProvider(Provider):
             active[sid] = pid
         return active
 
-    def _build(self, ws_path: Path, active: dict[str, int], *, compute_disk: bool) -> Session:
+    def _build(
+        self,
+        ws_path: Path,
+        active: dict[str, int],
+        *,
+        compute_disk: bool,
+        compute_turns: bool = True,
+    ) -> Session:
         session_dir = ws_path.parent
         fields = self._parse_workspace(ws_path)
         sid = fields.get("id", session_dir.name)
@@ -161,7 +168,7 @@ class CopilotProvider(Provider):
             branch=fields.get("branch", ""),
             active=sid in active,
             pid=active.get(sid),
-            turn_count=self.count_prompts(sid),
+            turn_count=self.count_prompts(sid) if compute_turns else 0,
             disk_bytes=_dir_size(session_dir) if compute_disk else 0,
         )
 
@@ -171,6 +178,7 @@ class CopilotProvider(Provider):
         include_empty: bool = False,
         compute_disk: bool = False,
         only_ids: set[str] | None = None,
+        compute_turns: bool = True,
     ) -> Iterator[Session]:
         if not self.state_dir.is_dir():
             return
@@ -178,8 +186,10 @@ class CopilotProvider(Provider):
         for ws_path in self.state_dir.glob("*/workspace.yaml"):
             if only_ids is not None and ws_path.parent.name not in only_ids:
                 continue
-            session = self._build(ws_path, active, compute_disk=compute_disk)
-            if not include_empty and session.is_empty:
+            session = self._build(
+                ws_path, active, compute_disk=compute_disk, compute_turns=compute_turns
+            )
+            if compute_turns and not include_empty and session.is_empty:
                 continue
             yield session
 
