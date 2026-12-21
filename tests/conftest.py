@@ -11,6 +11,12 @@ from cockpit.providers import ProviderSettings
 from cockpit.providers.copilot import CopilotProvider
 
 
+@pytest.fixture(autouse=True)
+def isolated_index(monkeypatch, tmp_path):
+    """Ensure tests never read or write the real ~/.local/share/cockpit/index.db."""
+    monkeypatch.setenv("COCKPIT_INDEX", str(tmp_path / "cockpit-index.db"))
+
+
 def write_session(
     root,
     session_id: str,

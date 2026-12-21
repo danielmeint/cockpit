@@ -318,6 +318,21 @@ class ClaudeProvider(Provider):
         for path in self.projects_dir.glob("*/*.jsonl"):
             yield path.stem, path
 
+    def session_fingerprints(self) -> dict[str, str] | None:
+        if not self.projects_dir.is_dir():
+            return {}
+        stamps: dict[str, str] = {}
+        for path in self.projects_dir.glob("*/*.jsonl"):
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            stamps[path.stem] = f"{st.st_mtime_ns}:{st.st_size}"
+        return stamps
+
+    def live_status(self) -> dict[str, tuple[int | None, str]]:
+        return {sid: (pid, status) for sid, (pid, status) in self.active_sessions().items()}
+
     def get(self, session_id: str) -> Session | None:
         path = self.transcript_path(session_id)
         if path is None:

@@ -30,17 +30,20 @@ pip install -e ".[dev]"
 ## Usage
 
 ```bash
-cockpit                  # interactive fzf picker (default)
-cockpit list             # plain-text list with turn counts
-cockpit list --size      # include disk usage per session
-cockpit info <ID>        # detailed session view
-cockpit fork [ID]        # fork/branch a session
-cockpit fork -n 5        # fork, keeping only last 5 turns
-cockpit prune            # delete empty sessions (interactive)
-cockpit prune --dry-run  # show what would be deleted
-cockpit search <QUERY>   # full-text search across sessions
-cockpit stats            # aggregate statistics
-cockpit providers        # show which agent backends were found
+cockpit                     # interactive fzf picker (press ctrl-s for live content search)
+cockpit -s personal         # picker limited to a configured scope
+cockpit search --live       # start directly in live FTS5 content search
+cockpit list                # plain-text list with turn counts
+cockpit list --size         # include disk usage per session
+cockpit info <ID>           # detailed session view
+cockpit fork [ID]           # fork/branch a session
+cockpit fork -n 5           # fork, keeping only last 5 turns
+cockpit prune               # delete empty sessions (interactive)
+cockpit prune --dry-run     # show what would be deleted
+cockpit search <QUERY>      # full-text search across sessions (--fts, --pick, --live)
+cockpit index               # sync & inspect the local SQLite FTS5 index
+cockpit stats               # aggregate statistics
+cockpit providers           # show which agent backends and scopes were found
 ```
 
 Sessions are addressed by bare id (`cockpit info 0df58cac-…`) or, when two backends
@@ -84,13 +87,14 @@ falls back to a full scan, so results never depend on whether ripgrep is present
 
 ## Picker keybindings
 
-| Key      | Action                        |
-|----------|-------------------------------|
-| `enter`  | Resume selected session       |
-| `ctrl-y` | Copy session ID to clipboard  |
-| `ctrl-d` | Delete session + refresh list |
-| `ctrl-f` | Fork session                  |
-| `ctrl-r` | Refresh list                  |
+| Key      | Action                                          |
+|----------|-------------------------------------------------|
+| `enter`  | Resume selected session                         |
+| `ctrl-s` | Toggle between session list and live FTS5 search |
+| `ctrl-y` | Copy session ID to clipboard                    |
+| `ctrl-d` | Delete session + refresh list                   |
+| `ctrl-f` | Fork session                                    |
+| `ctrl-r` | Refresh list                                    |
 
 ## Configuration
 

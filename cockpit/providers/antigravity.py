@@ -339,6 +339,36 @@ class AntigravityProvider(Provider):
             if tpath is not None:
                 yield row["id"], tpath
 
+    def session_fingerprints(self) -> dict[str, str] | None:
+        if not self.available:
+            return {}
+        stamps: dict[str, str] = {}
+        for row in self._query_summaries():
+            cid = row["id"]
+            tpath = self.transcript_path(cid)
+            if tpath is not None:
+                try:
+                    st = tpath.stat()
+                    t_part = f"{st.st_mtime_ns}:{st.st_size}"
+                except OSError:
+                    t_part = "0:0"
+            else:
+                t_part = "0:0"
+            ann = self.state_dir / "annotations" / f"{cid}.pbtxt"
+            try:
+                ann_mtime = ann.stat().st_mtime_ns
+            except OSError:
+                ann_mtime = 0
+            stamps[cid] = f"{t_part}:{ann_mtime}:{row['updated_at']}:{row['title']}"
+        return stamps
+
+    def live_status(self) -> dict[str, tuple[int | None, str]]:
+        return {
+            row["id"]: (None, "running")
+            for row in self._query_summaries()
+            if row["status"] == "CASCADE_RUN_STATUS_RUNNING"
+        }
+
     def get(self, session_id: str) -> Session | None:
         rows = self._query_summaries(only_ids={session_id})
         if not rows:

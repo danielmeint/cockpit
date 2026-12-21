@@ -9,13 +9,14 @@ import sys
 
 import click
 
-from cockpit.commands.picker import format_fzf_line, resume_session
+from cockpit.commands.picker import format_fzf_line, resume_session, run_picker
 from cockpit.format import format_date, format_turns
 from cockpit.models import KIND_META, KIND_THINKING, KIND_TOOL, Session, Turn
 from cockpit.prefilter import safe_probe
 from cockpit.store import (
     collect_sessions,
     enabled_providers,
+    get_index,
     multiple_providers_active,
     provider_for,
     resolve_selection,
@@ -173,7 +174,7 @@ def _pick_matches(
 
 
 @click.command()
-@click.argument("query")
+@click.argument("query", default="")
 @click.option("-n", "--limit", default=0, help="Max sessions to search (0 = all).")
 @click.option("-p", "--provider", "providers", multiple=True, help="Limit to these providers.")
 @click.option("-s", "--scope", "scopes", multiple=True, help="Limit to these configured scopes.")
@@ -181,6 +182,19 @@ def _pick_matches(
 @click.option("--cwd", default=None, help="Filter by working directory (substring).")
 @click.option("-i", "--ignore-case", is_flag=True, help="Case-insensitive search.")
 @click.option("-e", "--regex", is_flag=True, help="Treat QUERY as a regular expression.")
+@click.option(
+    "-f",
+    "--fts",
+    is_flag=True,
+    help="Ranked FTS5 multi-word/prefix search (case- and diacritic-insensitive, includes titles).",
+)
+@click.option(
+    "--sort",
+    "sort_by",
+    type=click.Choice(["date", "rank"]),
+    default=None,
+    help="Order results by recency or relevance (defaults to rank with --fts, date otherwise).",
+)
 @click.option(
     "--role",
     type=click.Choice(["user", "assistant", "any"]),
@@ -197,10 +211,16 @@ def _pick_matches(
 @click.option("--include-thinking", is_flag=True, help="Also search extended reasoning blocks.")
 @click.option("-C", "--context", default=60, help="Characters of context around each match.")
 @click.option("--pick", is_flag=True, help="Open matches in fzf and resume the chosen session.")
+@click.option("--live", is_flag=True, help="Open interactive live FTS5 content search in fzf.")
+@click.option(
+    "--no-index",
+    is_flag=True,
+    help="Bypass the SQLite FTS5 index and scan session files directly.",
+)
 @click.option(
     "--no-prefilter",
     is_flag=True,
-    help="Skip the ripgrep candidate pass and parse every session.",
+    help="Skip index and ripgrep prefilter; parse every session directly.",
 )
 def search_cmd(
     query: str,
@@ -211,6 +231,8 @@ def search_cmd(
     cwd: str | None,
     ignore_case: bool,
     regex: bool,
+    fts: bool,
+    sort_by: str | None,
     role: str,
     include_subagents: bool,
     include_meta: bool,
@@ -218,38 +240,31 @@ def search_cmd(
     include_thinking: bool,
     context: int,
     pick: bool,
+    live: bool,
+    no_index: bool,
     no_prefilter: bool,
 ):
     """Search across all session conversations."""
-    flags = re.IGNORECASE if ignore_case else 0
-    try:
-        pattern = re.compile(query if regex else re.escape(query), flags)
-    except re.error as e:
-        raise click.BadParameter(f"Invalid search pattern: {e}") from e
+    if live:
+        run_picker(
+            query=query,
+            limit=limit or 50,
+            providers=providers,
+            scopes=scopes,
+            content_search=True,
+        )
+        return
+
+    if not query:
+        raise click.UsageError("Missing argument 'QUERY' (or pass --live for interactive search).")
+
+    if fts and regex:
+        raise click.UsageError("--fts and --regex cannot be combined.")
+    if fts and (no_index or no_prefilter):
+        raise click.UsageError("--fts requires the SQLite FTS5 index (cannot use --no-index).")
 
     selected = resolve_selection(providers, scopes)
-
-    candidates = None
-    if not no_prefilter:
-        candidates = _candidates(
-            query,
-            regex=regex,
-            ignore_case=ignore_case,
-            include_tools=include_tools,
-            providers=selected,
-        )
-
-    sessions = collect_sessions(
-        limit=limit,
-        include_empty=True,
-        compute_turns=False,
-        providers=selected,
-        candidates=candidates,
-    )
-    if repo:
-        sessions = [s for s in sessions if repo.lower() in (s.repository or "").lower()]
-    if cwd:
-        sessions = [s for s in sessions if cwd in s.cwd]
+    active = enabled_providers(selected)
 
     roles = ("user", "assistant") if role == "any" else (role,)
     kinds = frozenset(
@@ -263,25 +278,94 @@ def search_cmd(
     )
     show_provider = (selected is None or len(selected) != 1) and multiple_providers_active()
 
-    matches: list[tuple[Session, list[tuple[Turn, str]]]] = []
-    for s in sessions:
-        hits, prompts = _search_and_count(
-            s,
-            pattern,
-            context=context,
+    can_index = (
+        not no_index
+        and not no_prefilter
+        and bool(active)
+        and all(p.session_fingerprints() is not None for p in active)
+    )
+
+    if fts:
+        if not can_index:
+            raise click.ClickException("FTS5 index is not available for the selected providers.")
+        matches = get_index().search_fts(
+            query,
+            active,
+            limit=limit,
+            repo=repo,
+            cwd=cwd,
             roles=roles,
-            include_subagents=include_subagents,
             kinds=kinds,
-            count_prompts=True,
+            include_subagents=include_subagents,
+            context=context,
+            sort=sort_by or "rank",
         )
-        if not hits or prompts == 0:
-            continue
-        s.turn_count = prompts
-        if not s.summary:
-            full = provider_for(s).get(s.id)
-            if full and full.summary:
-                s.summary = full.summary
-        matches.append((s, hits))
+    else:
+        flags = re.IGNORECASE if ignore_case else 0
+        try:
+            pattern = re.compile(query if regex else re.escape(query), flags)
+        except re.error as e:
+            raise click.BadParameter(f"Invalid search pattern: {e}") from e
+
+        if can_index:
+            matches = get_index().search_pattern(
+                query,
+                pattern,
+                active,
+                regex=regex,
+                ignore_case=ignore_case,
+                limit=limit,
+                repo=repo,
+                cwd=cwd,
+                roles=roles,
+                kinds=kinds,
+                include_subagents=include_subagents,
+                context=context,
+                sort=sort_by or "date",
+            )
+        else:
+            candidates = None
+            if not no_prefilter:
+                candidates = _candidates(
+                    query,
+                    regex=regex,
+                    ignore_case=ignore_case,
+                    include_tools=include_tools,
+                    providers=selected,
+                )
+
+            sessions = collect_sessions(
+                limit=limit,
+                include_empty=True,
+                compute_turns=False,
+                providers=selected,
+                candidates=candidates,
+                use_index=False,
+            )
+            if repo:
+                sessions = [s for s in sessions if repo.lower() in (s.repository or "").lower()]
+            if cwd:
+                sessions = [s for s in sessions if cwd in s.cwd]
+
+            matches = []
+            for s in sessions:
+                hits, prompts = _search_and_count(
+                    s,
+                    pattern,
+                    context=context,
+                    roles=roles,
+                    include_subagents=include_subagents,
+                    kinds=kinds,
+                    count_prompts=True,
+                )
+                if not hits or prompts == 0:
+                    continue
+                s.turn_count = prompts
+                if not s.summary:
+                    full = provider_for(s).get(s.id)
+                    if full and full.summary:
+                        s.summary = full.summary
+                matches.append((s, hits))
 
     if not matches:
         click.echo(f'No matches for "{query}".')

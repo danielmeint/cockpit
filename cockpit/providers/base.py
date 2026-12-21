@@ -151,6 +151,18 @@ class Provider(ABC):
         """
         return iter(())
 
+    def session_fingerprints(self) -> dict[str, str] | None:
+        """Map ``session_id -> change stamp`` cheaply without parsing transcripts.
+
+        Used by the SQLite FTS5 index to skip unchanged sessions on incremental sync.
+        Returning None opts the provider out of indexing (falls back to direct scan).
+        """
+        return None
+
+    def live_status(self) -> dict[str, tuple[int | None, str]]:
+        """Map ``session_id -> (pid, status)`` for currently active sessions."""
+        return {}
+
     def candidate_ids(self, probe: str, *, ignore_case: bool = False) -> set[str] | None:
         """Session ids whose raw transcript contains ``probe``; None if unavailable."""
         from cockpit.prefilter import rg_candidates

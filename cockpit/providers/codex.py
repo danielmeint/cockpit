@@ -259,6 +259,34 @@ class CodexProvider(Provider):
             return None
         return self._build(rows[0], self._prompt_counts(), self._history_bytes())
 
+    def session_fingerprints(self) -> dict[str, str] | None:
+        if not self.available:
+            return {}
+        threads = self._query_threads()
+        if not threads:
+            return {}
+        item_meta: dict[str, tuple[int, int]] = {}
+        con = _ro_connect(self.history_db)
+        if con is not None:
+            try:
+                rows = con.execute(
+                    "SELECT thread_id, COUNT(*), COALESCE(MAX(rollout_ordinal), 0) "
+                    "FROM thread_items GROUP BY thread_id"
+                ).fetchall()
+                item_meta = {tid: (cnt, max_ord) for tid, cnt, max_ord in rows}
+            except sqlite3.Error:
+                pass
+            finally:
+                con.close()
+        stamps: dict[str, str] = {}
+        for row in threads:
+            tid = row["id"]
+            cnt, max_ord = item_meta.get(tid, (0, 0))
+            stamps[tid] = (
+                f"{row['updated_at']}:{cnt}:{max_ord}:{row['summary']}:{int(row['archived'])}"
+            )
+        return stamps
+
     # -- search prefilter ------------------------------------------------
 
     def candidate_ids(self, probe: str, *, ignore_case: bool = False) -> set[str] | None:

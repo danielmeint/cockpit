@@ -199,6 +199,29 @@ class CopilotProvider(Provider):
         for path in self.state_dir.glob("*/events.jsonl"):
             yield path.parent.name, path
 
+    def session_fingerprints(self) -> dict[str, str] | None:
+        if not self.state_dir.is_dir():
+            return {}
+        stamps: dict[str, str] = {}
+        for ws_path in self.state_dir.glob("*/workspace.yaml"):
+            sid = ws_path.parent.name
+            try:
+                ws_st = ws_path.stat()
+                ws_part = f"{ws_st.st_mtime_ns}:{ws_st.st_size}"
+            except OSError:
+                continue
+            ev_path = ws_path.parent / "events.jsonl"
+            try:
+                ev_st = ev_path.stat()
+                ev_part = f"{ev_st.st_mtime_ns}:{ev_st.st_size}"
+            except OSError:
+                ev_part = "0:0"
+            stamps[sid] = f"{ws_part}:{ev_part}"
+        return stamps
+
+    def live_status(self) -> dict[str, tuple[int | None, str]]:
+        return {sid: (pid, "") for sid, pid in self.active_sessions().items()}
+
     def get(self, session_id: str) -> Session | None:
         ws_path = self.session_dir(session_id) / "workspace.yaml"
         if not ws_path.exists():
