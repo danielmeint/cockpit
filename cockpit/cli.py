@@ -26,11 +26,35 @@ class CockpitGroup(click.Group):
 
 
 @click.group(cls=CockpitGroup, invoke_without_command=True)
+@click.option("-n", "--limit", default=50, help="Max sessions in the default picker (0 = all).")
+@click.option("--empty", is_flag=True, help="Include empty sessions in the default picker.")
+@click.option("-p", "--provider", "providers", multiple=True, help="Limit to these providers.")
+@click.option("-s", "--scope", "scopes", multiple=True, help="Limit to these configured scopes.")
+@click.option(
+    "-S",
+    "--content",
+    is_flag=True,
+    help="Start the default picker in live full-text content search mode.",
+)
 @click.pass_context
-def cli(ctx: click.Context):
+def cli(
+    ctx: click.Context,
+    limit: int,
+    empty: bool,
+    providers: tuple[str, ...],
+    scopes: tuple[str, ...],
+    content: bool,
+):
     """Manage, search, and clean up local coding-agent sessions."""
     if ctx.invoked_subcommand is None:
-        ctx.invoke(picker_cmd)
+        ctx.invoke(
+            picker_cmd,
+            limit=limit,
+            empty=empty,
+            providers=providers,
+            scopes=scopes,
+            content=content,
+        )
 
 
 cli.add_command(list_cmd, "list")

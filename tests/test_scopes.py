@@ -175,4 +175,16 @@ def test_scope_search_spans_claude_and_antigravity_personal_only(monkeypatch, tm
     assert "Scopes:" in res_prov.output
     assert "personal" in res_prov.output
 
+    # Top-level `cockpit -s personal` and `cockpit -S -s personal` forward to the picker.
+    captured: dict = {}
+
+    def fake_run_picker(**kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr("cockpit.commands.picker.run_picker", fake_run_picker)
+    res_root = runner.invoke(cli, ["-s", "personal", "-S"])
+    assert res_root.exit_code == 0, res_root.output
+    assert captured["scopes"] == ("personal",)
+    assert captured["content_search"] is True
+
     get_config.cache_clear()
